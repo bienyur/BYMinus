@@ -19,7 +19,6 @@
 		A1000000000000000000000A /* RemoteConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001B /* RemoteConfigStore.swift */; };
 		A1000000000000000000000B /* AccountStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001C /* AccountStore.swift */; };
 		A1000000000000000000000C /* AnalyticsReporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001D /* AnalyticsReporter.swift */; };
-		A10000000000000000000070 /* FeedbackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000071 /* FeedbackView.swift */; };
 		A1000000000000000000000D /* VideoSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001E /* VideoSupport.swift */; };
 		A1000000000000000000000E /* AnimatedImageSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001F /* AnimatedImageSource.swift */; };
 		A1000000000000000000000F /* MotionPhotoSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000021 /* MotionPhotoSupport.swift */; };
@@ -28,6 +27,7 @@
 		A1000000000000000000002C /* OrganizeControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000024 /* OrganizeControls.swift */; };
 		A1000000000000000000002E /* OrganizeGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000026 /* OrganizeGuide.swift */; };
 		A1000000000000000000002F /* HomeCollections.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000027 /* HomeCollections.swift */; };
+		A10000000000000000000070 /* FeedbackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000071 /* FeedbackView.swift */; };
 		A100000000000000000000A1 /* ProgressJar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000028 /* ProgressJar.swift */; };
 		B20000000000000000000001 /* RevenueCat in Frameworks */ = {isa = PBXBuildFile; productRef = B20000000000000000000003 /* RevenueCat */; };
 		B20000000000000000000004 /* RevenueCatUI in Frameworks */ = {isa = PBXBuildFile; productRef = B20000000000000000000005 /* RevenueCatUI */; };
@@ -51,7 +51,6 @@
 		A1000000000000000000001B /* RemoteConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteConfigStore.swift; sourceTree = "<group>"; };
 		A1000000000000000000001C /* AccountStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountStore.swift; sourceTree = "<group>"; };
 		A1000000000000000000001D /* AnalyticsReporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnalyticsReporter.swift; sourceTree = "<group>"; };
-		A10000000000000000000071 /* FeedbackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackView.swift; sourceTree = "<group>"; };
 		A1000000000000000000001E /* VideoSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoSupport.swift; sourceTree = "<group>"; };
 		A1000000000000000000001F /* AnimatedImageSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnimatedImageSource.swift; sourceTree = "<group>"; };
 		A10000000000000000000021 /* MotionPhotoSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionPhotoSupport.swift; sourceTree = "<group>"; };
@@ -61,6 +60,7 @@
 		A10000000000000000000026 /* OrganizeGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrganizeGuide.swift; sourceTree = "<group>"; };
 		A10000000000000000000027 /* HomeCollections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeCollections.swift; sourceTree = "<group>"; };
 		A10000000000000000000028 /* ProgressJar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressJar.swift; sourceTree = "<group>"; };
+		A10000000000000000000071 /* FeedbackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackView.swift; sourceTree = "<group>"; };
 		C10000000000000000000011 /* AppLanguage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLanguage.swift; sourceTree = "<group>"; };
 		C10000000000000000000012 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		C10000000000000000000013 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
@@ -316,7 +316,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.bieny.minus;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REVENUECAT_API_KEY = appl_RAhTIIyJSXnSDRlPpzAhEfVCqzM;
@@ -352,7 +352,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.bieny.minus;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REVENUECAT_API_KEY = appl_RAhTIIyJSXnSDRlPpzAhEfVCqzM;

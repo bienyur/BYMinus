@@ -420,10 +420,17 @@ struct ContentView: View {
 
     @ViewBuilder
     private var pageContent: some View {
-        Group {
+        ZStack {
+            // 首页常驻视图树，切到别的标签只隐藏不销毁：
+            // 否则每次切回来轮播状态全丢，预览卡会闪一下并跳回「全部照片」，滚动位置也会重置
+            homePage
+                .opacity(selectedSection == .home ? 1 : 0)
+                .allowsHitTesting(selectedSection == .home)
+                .accessibilityHidden(selectedSection != .home)
+
             switch selectedSection {
             case .home:
-                homePage
+                EmptyView()
             case .timeline:
                 timePage
             case .pending:
@@ -450,6 +457,7 @@ struct ContentView: View {
     private var homePage: some View {
         // 首页常驻，下钻页由 detailOverlay 盖在最上层，这样进出后 ScrollView 能保住原来的滚动位置
         HomeView(
+                isVisible: selectedSection == .home,
                 inbox: inbox,
                 collections: photoLibrary.homeCollections,
                 showImportPicker: $showImportPicker,
@@ -1269,6 +1277,8 @@ private struct HomeView: View {
     @EnvironmentObject private var purchaseStore: PurchaseStore
     @EnvironmentObject private var remoteConfig: RemoteConfigStore
 
+    /// 首页常驻在视图树里，切到别的标签时只是隐藏；隐藏期间自动轮播暂停
+    let isVisible: Bool
     /// 首页只展示不修改，所有决定都在整理页里做
     let inbox: [PhotoItem]
     /// 轮播的几个合集：最近新增、那年今月、截图之类，每个占一张卡
@@ -1309,6 +1319,8 @@ private struct HomeView: View {
     @State private var displayedProgress: Double = 0
     /// 用户手动选中的那屏。非空时自动轮播暂停，停在这里
     @State private var pinnedHeroID: String?
+    /// isVisible 的 @State 镜像：轮播循环是长驻 Task，读 let 属性拿到的是启动时的旧值，必须经 @State 才能读到最新
+    @State private var isHeroRotationPaused = false
     /// 刚在滚轮里选中、正等封面就绪再切过去的那屏
     @State private var pendingHeroID: String?
     /// 标题滚轮：按住标题后展开，上下拖动切换分类
@@ -1389,6 +1401,10 @@ private struct HomeView: View {
         // 合集重算后要从头开始轮播，id 变了就重启这个循环
         .task(id: heroSlides.map(\.id)) {
             await rotateHeroPreview()
+        }
+        .onAppear { isHeroRotationPaused = !isVisible }
+        .onChange(of: isVisible) { visible in
+            isHeroRotationPaused = !visible
         }
     }
 
@@ -1957,8 +1973,8 @@ private struct HomeView: View {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(7))
             guard !Task.isCancelled else { return }
-            // 用户手动选过就不再自动换；正按着标题滚轮挑选时也别在底下换图
-            guard pinnedHeroID == nil, !isTitleWheelActive else { continue }
+            // 用户手动选过就不再自动换；正按着标题滚轮挑选时也别在底下换图；首页被隐藏时也不换
+            guard pinnedHeroID == nil, !isTitleWheelActive, !isHeroRotationPaused else { continue }
             wantsHeroSwitch = true
             advanceHeroIfReady()
         }
@@ -4555,6 +4571,10 @@ private struct FullScreenSwipeView: View {
                 if currentPhoto != nil, let feedback {
                     // 印章盖在图片上方，必须放弃点击否则会吞掉中间的拖动
                     decisionStamp(feedback)
+                        // 和当前照片走同一套位移与旋转，印章始终落在被拖动的照片中心而不是屏幕中心；
+                        // 印章只在未缩放时出现，平移量恒为零，这里只跟拖动位移
+                        .offset(dragOffset)
+                        .rotationEffect(.degrees(Double(dragOffset.width / 28)))
                         .allowsHitTesting(false)
                         .zIndex(8)
                 }
