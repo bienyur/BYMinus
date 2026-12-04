@@ -4,6 +4,7 @@ struct AppRootView: View {
     @EnvironmentObject private var remoteConfig: RemoteConfigStore
     @State private var isShowingLaunch = true
     @State private var isInitialContentReady = false
+    @State private var opensDailyBlindBoxFromWidget = false
     @AppStorage(OnboardingPreference.completionKey) private var hasCompletedOnboarding = false
 
     var body: some View {
@@ -31,7 +32,9 @@ struct AppRootView: View {
                             hasCompletedOnboarding = false
                         }
                     },
-                    onInitialContentReady: { isInitialContentReady = true }
+                    onInitialContentReady: { isInitialContentReady = true },
+                    allowsDailyBlindBoxNavigation: !isShowingLaunch && remoteConfig.updateState != .forced,
+                    opensDailyBlindBoxFromWidget: $opensDailyBlindBoxFromWidget
                 )
                     .transition(.opacity)
             }
@@ -59,6 +62,11 @@ struct AppRootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.tidyBackground.ignoresSafeArea())
+        .onOpenURL { url in
+            if url == DailyBlindBoxWidgetSnapshot.openURL {
+                opensDailyBlindBoxFromWidget = true
+            }
+        }
     }
 
     private var canRevealDestination: Bool {

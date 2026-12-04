@@ -1,15 +1,21 @@
     import PhotosUI
 import Photos
+import StoreKit
 import SwiftUI
 import UIKit
 
 struct ContentView: View {
     var onShowOnboarding: () -> Void = { }
     var onInitialContentReady: () -> Void = { }
+    var allowsDailyBlindBoxNavigation = true
+    @Binding var opensDailyBlindBoxFromWidget: Bool
 
     @EnvironmentObject private var purchaseStore: PurchaseStore
     @EnvironmentObject private var remoteConfig: RemoteConfigStore
     @Environment(\.openURL) private var openURL
+    @Environment(\.requestReview) private var requestReview
+    /// 回到前台时刷新首页合集：App 挂在后台跨过零点，照片盲盒要换成新一天的
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var photoLibrary = PhotoLibraryStore()
     @State private var selectedSection: AppSection = .home
     @State private var inbox: [PhotoItem] = []
@@ -42,6 +48,12 @@ struct ContentView: View {
     @State private var collectionQueue: [PhotoItem] = []
     /// 队列刚建好时的长度。进度条要拿它当分母，不能用会越整越短的当前队列长度。
     @State private var collectionTotalCount = 0
+    /// 首页进度卡点开的每月进度详情
+    @State private var showProgressDetail = false
+    /// 在进度详情里点的那个月。sheet 还没收起时不能接着弹全屏整理页，等 onDismiss 里再开
+    @State private var pendingProgressMonth: MonthProgress?
+    /// 这轮整理是从进度详情点月份进来的，关掉整理页后要回到进度详情
+    @State private var reopensProgressAfterOrganize = false
     /// 当前这轮整理的埋点汇总，关闭整理页时上报一次
     @State private var organizeSession: OrganizeAnalyticsSession?
     @State private var showSettings = false
@@ -50,6 +62,7 @@ struct ContentView: View {
     @State private var showOrganizePaywall = false
     @State private var showReviewRewardPrompt = false
     @State private var showPhotoSearch = false
+    @State private var showVideoCompression = false
     @State private var paywallEntryReason = "quota_exceeded"
     @State private var showImportPicker = false
     @State private var pickerItems: [PhotosPickerItem] = []
@@ -76,10 +89,10 @@ struct ContentView: View {
         .background(Color.tidyBackground.ignoresSafeArea(.all))
         .animation(.easeInOut(duration: 0.2), value: toastMessage)
         .animation(.spring(response: 0.4, dampingFraction: 0.78), value: showReviewRewardPrompt)
-        .sheet(item: $selectedPhoto) { photo in
+        .sheet(item: $selectedPhoto, onDismiss: openRequestedDailyBlindBox) { photo in
             PhotoDetailView(photo: photo)
         }
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $showSettings, onDismiss: openRequestedDailyBlindBox) {
             SettingsView {
                 showSettings = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
@@ -90,11 +103,14 @@ struct ContentView: View {
                 // 调试构建的「重置免费额度」需要读写额度账本
                 .environmentObject(photoLibrary)
         }
-        .fullScreenCover(isPresented: $showPaywall) {
+        .fullScreenCover(isPresented: $showPaywall, onDismiss: openRequestedDailyBlindBox) {
             PaywallView(entryReason: paywallEntryReason)
         }
+        .fullScreenCover(isPresented: $showVideoCompression, onDismiss: openRequestedDailyBlindBox) {
+            VideoCompressionView(photoLibrary: photoLibrary)
+        }
         // 整理页由首页触发，盖满全屏，退出后回到首页
-        .fullScreenCover(isPresented: $isOrganizing) {
+        .fullScreenCover(isPresented: $isOrganizing, onDismiss: openRequestedDailyBlindBox) {
             OrganizeView(
                 inbox: $inbox,
                 source: .library,
@@ -135,8 +151,29 @@ struct ContentView: View {
                 prompt: reviewRewardPrompt
             ))
         }
-        // 首页点某个合集：只整理这个合集，整完就结束，不接着捞图库里其他照片
-        .fullScreenCover(item: $organizingCollection) { collection in
+        .sheet(isPresented: $showProgressDetail, onDismiss: {
+            openPendingProgressMonth()
+            openRequestedDailyBlindBox()
+        }) {
+            OrganizeProgressDetailView(
+                reviewedCount: reviewedCount,
+                totalCount: photoLibrary.progressTotalCount,
+                yearProgress: photoLibrary.yearProgress,
+                onOpenMonth: { month in
+                    pendingProgressMonth = month
+                    showProgressDetail = false
+                }
+            )
+        }
+        // 首页点某个合集：只整理这个合集，整完就结束，不接着捞图库里其他照片。
+        // 从进度详情点月份进来的，整理页完全收起后再把进度详情弹回来，用户能接着挑下一个月
+        .fullScreenCover(item: $organizingCollection, onDismiss: {
+            if reopensProgressAfterOrganize {
+                reopensProgressAfterOrganize = false
+                showProgressDetail = true
+            }
+            openRequestedDailyBlindBox()
+        }) { collection in
             OrganizeView(
                 inbox: $collectionQueue,
                 source: .collection(title: L10n.text(collection.kind.title), totalCount: collectionTotalCount),
@@ -161,7 +198,9 @@ struct ContentView: View {
                 onCreateAlbum: { name, photo in
                     await photoLibrary.createAlbum(named: name, initialPhoto: photo)
                 },
-                onDeleteSession: deleteSessionPhotos,
+                onDeleteSession: { photos, completion in
+                    deleteSessionPhotos(photos, isBlindBox: collection.kind.isBlindBox, completion: completion)
+                },
                 onClose: {
                     finishOrganizeSession()
                     organizingCollection = nil
@@ -239,6 +278,22 @@ struct ContentView: View {
         .onChange(of: appLanguage) { _ in
             photoLibrary.refreshLocalizedContent()
         }
+        .onChange(of: scenePhase) { phase in
+            // 跨过零点回来，统计页的「今天」和连续天数要重算
+            if phase == .active { photoLibrary.refreshActivity() }
+            // 整理页开着时不动轮播的数据，关掉整理页时会再刷一次
+            guard phase == .active, !isOrganizePresented else { return }
+            photoLibrary.refreshHomeCollections()
+        }
+        .onChange(of: isDailyBlindBoxLinkReady) { ready in
+            if ready { openRequestedDailyBlindBox() }
+        }
+        .onChange(of: isPhotoDetailFlowOpen) { isOpen in
+            if !isOpen { openRequestedDailyBlindBox() }
+        }
+        .onChange(of: showImportPicker || showReviewRewardPrompt) { isOpen in
+            if !isOpen { openRequestedDailyBlindBox() }
+        }
         // 由状态统一驱动 toast 自动消失，子视图直接赋值也能生效；重复触发会重置计时
         .task(id: toastMessage) {
             guard toastMessage != nil else { return }
@@ -273,12 +328,11 @@ struct ContentView: View {
         }
 
         let count = photos.count
-        photoLibrary.delete(photos: photos) { success in
+        deletePhotos(photos, source: "pending") { success in
             guard success else {
                 showToast("删除失败，请检查照片权限")
                 return
             }
-            trackDeletion(photos, source: "pending")
             pendingPhotos.removeAll()
             showToast(L10n.format("已将 %lld 项移入最近删除", count))
         }
@@ -289,27 +343,57 @@ struct ContentView: View {
         _ photos: [PhotoItem],
         completion: @escaping (OrganizeDeletionResult) -> Void
     ) {
+        deleteSessionPhotos(photos, isBlindBox: false, completion: completion)
+    }
+
+    /// 照片盲盒这一轮不管是不是会员都直接放行，也不占免费额度。
+    private func deleteSessionPhotos(
+        _ photos: [PhotoItem],
+        isBlindBox: Bool,
+        completion: @escaping (OrganizeDeletionResult) -> Void
+    ) {
         guard !photos.isEmpty else {
             completion(.success)
             return
         }
-        guard !requiresProForDeletion(photos) else {
+        guard isBlindBox || !requiresProForDeletion(photos) else {
             presentQuotaExceededPrompt(source: "session")
             completion(.quotaExceeded)
             return
         }
 
-        photoLibrary.delete(photos: photos) { success in
-            if success { trackDeletion(photos, source: "session") }
+        deletePhotos(photos, source: isBlindBox ? "blind_box" : "session", countsTowardQuota: !isBlindBox) { success in
             completion(success ? .success : .failed)
         }
     }
 
-    /// 删除成功才上报，只传张数和释放的 MB（向上取整，小于 1 MB 也记 1），不传任何照片信息
-    private func trackDeletion(_ photos: [PhotoItem], source: String) {
-        let bytes = photos.reduce(Int64(0)) { $0 + max($1.byteSize, 0) }
-        let freedMB = bytes > 0 ? Int((bytes + 1_048_575) / 1_048_576) : 0
-        AnalyticsReporter.shared.track(.deleteConfirm(source: source, photoCount: photos.count, freedMB: freedMB))
+    private func deletePhotos(
+        _ photos: [PhotoItem],
+        source: String,
+        countsTowardQuota: Bool = true,
+        completion: @escaping (Bool) -> Void
+    ) {
+        photoLibrary.delete(photos: photos, countsTowardQuota: countsTowardQuota) { result in
+            guard case let .success(shouldRequestReview) = result else {
+                completion(false)
+                return
+            }
+
+            // 删除埋点只上报张数和释放空间，MB 向上取整。
+            let bytes = photos.reduce(Int64(0)) { $0 + max($1.byteSize, 0) }
+            let freedMB = bytes > 0 ? Int((bytes + 1_048_575) / 1_048_576) : 0
+            AnalyticsReporter.shared.track(.deleteConfirm(source: source, photoCount: photos.count, freedMB: freedMB))
+            completion(true)
+
+            if shouldRequestReview {
+                Task { @MainActor in
+                    // 等系统删除确认框收起、删除结果显示后再请求评分。
+                    try? await Task.sleep(for: .milliseconds(750))
+                    guard !Task.isCancelled else { return }
+                    requestReview()
+                }
+            }
+        }
     }
 
     /// 两个整理页（图库、合集）任意一个正盖在首页上
@@ -440,11 +524,17 @@ struct ContentView: View {
                     showSettings: $showSettings,
                     progressTotalCount: photoLibrary.progressTotalCount,
                     reviewedCount: reviewedCount,
+                    keptCount: photoLibrary.keptCount,
                     pendingCount: photoLibrary.pendingCount,
                     deletedCount: photoLibrary.deletedCount,
                     totalReleasedBytes: photoLibrary.totalReleasedBytes,
+                    releasedBytesByKind: photoLibrary.releasedBytesByKind,
                     currentMonthAddedCount: photoLibrary.currentMonthAddedCount,
-                    monthlyReleases: photoLibrary.monthlyReleases
+                    monthlyReleases: photoLibrary.monthlyReleases,
+                    activity: photoLibrary.activity,
+                    // 进度卡点进每月进度，待删除提醒直接切到待删除标签
+                    onOpenProgress: { showProgressDetail = true },
+                    onOpenPending: { selectedSection = .pending }
                 )
             }
         }
@@ -467,6 +557,7 @@ struct ContentView: View {
                 progressTotalCount: photoLibrary.progressTotalCount,
                 reviewedCount: reviewedCount,
                 remainingCount: max(photoLibrary.progressTotalCount - reviewedCount, 0),
+                yearProgress: photoLibrary.yearProgress,
                 groups: photoLibrary.groups,
                 isScanning: photoLibrary.isScanning || photoLibrary.isLoading,
                 albumCount: photoLibrary.albums.count,
@@ -474,6 +565,7 @@ struct ContentView: View {
                 resumeReviewedCount: photoLibrary.resumeReviewedCount,
                 resumeRemainingCount: photoLibrary.resumeRemainingCount,
                 onOpenSearch: { showPhotoSearch = true },
+                onOpenProgress: { showProgressDetail = true },
                 onOpenOrganize: beginOrganizing(collection:startingAt:),
                 onHeroReady: {
                     isInitialHeroReady = true
@@ -489,6 +581,7 @@ struct ContentView: View {
                     showAlbums = true
                     Task { await photoLibrary.loadAlbums() }
                 },
+                onOpenVideoCompression: { showVideoCompression = true },
             onLoadNextBatch: { Task { await photoLibrary.loadNextBatch() } },
             onRequestAccess: requestLibraryAccess,
             onScan: { Task { await photoLibrary.scanLibraryGroups() } }
@@ -532,11 +625,20 @@ struct ContentView: View {
                         showToast(success ? L10n.format("已新建「%@」", name) : L10n.text("新建相簿失败"))
                     }
                 },
-                onDeleteAlbum: { album in
-                    Task {
-                        let success = await photoLibrary.deleteAlbum(album)
-                        showToast(success ? L10n.format("已删除「%@」", album.title) : L10n.text("删除相簿失败"))
+                onDeleteAlbums: { albums in
+                    guard await photoLibrary.deleteAlbums(albums) else {
+                        showToast(L10n.text("删除相簿失败"))
+                        return false
                     }
+                    showDeletedAlbumsToast(albums)
+                    return true
+                },
+                onMergeAlbums: photoLibrary.mergeAlbums(_:into:),
+                onDeleteMergedSources: { merge in
+                    let sources = photoLibrary.albums.filter { merge.sourceAlbumIDs.contains($0.id) }
+                    guard await photoLibrary.deleteMergedSourceAlbums(merge) else { return false }
+                    showDeletedAlbumsToast(sources)
+                    return true
                 }
             )
         }
@@ -588,6 +690,48 @@ struct ContentView: View {
         }
     }
 
+    private var isDailyBlindBoxLinkReady: Bool {
+        opensDailyBlindBoxFromWidget && allowsDailyBlindBoxNavigation && scenePhase == .active && photoLibrary.hasLoaded
+    }
+
+    private var isPhotoDetailFlowOpen: Bool {
+        showPhotoSearch || selectedGroup != nil || albumSelection != nil || timeSelection != nil
+    }
+
+    private func openRequestedDailyBlindBox() {
+        guard isDailyBlindBoxLinkReady else { return }
+
+        if organizingCollection?.kind.isBlindBox == true,
+           let startedAt = organizeSession?.startedAt,
+           Calendar.autoupdatingCurrent.isDateInToday(startedAt) {
+            opensDailyBlindBoxFromWidget = false
+            return
+        }
+
+        // 有整理或弹窗正在进行时，等它收起后走这条入口。
+        guard !isOrganizePresented, !isPhotoDetailFlowOpen, selectedPhoto == nil,
+              !showSettings, !showPaywall, !showVideoCompression, !showProgressDetail,
+              !showImportPicker, !showReviewRewardPrompt else { return }
+
+        if PHPhotoLibrary.authorizationStatus(for: .readWrite) != photoLibrary.authorization {
+            Task { await photoLibrary.load(scanAfterLoading: false) }
+            return
+        }
+        guard photoLibrary.isAuthorized else {
+            selectedSection = .home
+            showToast("连接相册后打开盲盒")
+            return
+        }
+
+        opensDailyBlindBoxFromWidget = false
+        photoLibrary.refreshHomeCollections()
+        guard let collection = photoLibrary.homeCollections.first(where: { $0.kind.isBlindBox }) else {
+            showToast("今天的盲盒开完了，明天再来")
+            return
+        }
+        beginOrganizing(collection: collection, startingAt: collection.cover)
+    }
+
     /// 首页点了预览卡：合集卡只整理这个合集，兜底的队列卡接着整理整个图库。
     /// 两种都从卡片当时的封面那张开始。
     private func beginOrganizing(collection: PhotoCollectionPreview?, startingAt photo: PhotoItem) {
@@ -601,7 +745,13 @@ struct ContentView: View {
 
         // 合集是独立队列，不参与图库续批，所以顺序在这里一次定好
         let photos = photoLibrary.photos(in: collection.kind)
-        guard !photos.isEmpty else { return }
+        guard !photos.isEmpty else {
+            // 盲盒今天这批整理完了卡片还留着，点了要有个交代
+            if collection.kind.isBlindBox {
+                showToast("今天的盲盒开完了，明天再来")
+            }
+            return
+        }
 
         collectionQueue = rotated(photos, toStartAt: photo)
         collectionTotalCount = collectionQueue.count
@@ -609,13 +759,35 @@ struct ContentView: View {
         organizingCollection = collection
     }
 
+    /// 进度详情收起后接着打开刚才点的那个月：只整理这个月还没做过决定的，从最新一张开始
+    private func openPendingProgressMonth() {
+        guard let month = pendingProgressMonth else { return }
+        pendingProgressMonth = nil
+
+        let kind = PhotoCollectionKind.month(year: month.year, month: month.month)
+        let photos = photoLibrary.photos(in: kind)
+        guard let first = photos.first else {
+            showToast("这个月已经整理完了")
+            return
+        }
+
+        collectionQueue = photos
+        collectionTotalCount = photos.count
+        // 埋点只记来源是进度页，不带具体年月，免得 collection 维度被拆成几百个值
+        startOrganizeSession(source: "progress", collection: "month")
+        reopensProgressAfterOrganize = true
+        organizingCollection = PhotoCollectionPreview(kind: kind, cover: first, count: photos.count)
+    }
+
     private func startOrganizeSession(source: String, collection: String) {
         organizeSession = OrganizeAnalyticsSession(source: source, collection: collection)
         AnalyticsReporter.shared.track(.organizeStart(source: source, collection: collection))
     }
 
-    /// 关闭整理页时上报这一轮的汇总；一张都没滑就退出也报，用来看“打开了却没整理”的比例
+    /// 关闭整理页时上报这一轮的汇总；一张都没滑就退出也报，用来看“打开了却没整理”的比例。
+    /// 同时刷新首页合集：盲盒和最近新增卡片上的剩余数量要跟上刚做的决定
     private func finishOrganizeSession() {
+        photoLibrary.refreshHomeCollections()
         guard let session = organizeSession else { return }
         organizeSession = nil
         let deleteCount = session.decisions.values.filter { $0 }.count
@@ -763,7 +935,8 @@ struct ContentView: View {
                     tag: "新导入",
                     assetIdentifier: item.itemIdentifier,
                     motionKind: isAnimated ? .animatedImage : .none,
-                    animatedImageData: isAnimated ? data : nil
+                    animatedImageData: isAnimated ? data : nil,
+                    importedCaptureMetadata: PhotoCaptureMetadata(data: data)
                 )
             )
         }
@@ -853,6 +1026,14 @@ struct ContentView: View {
                 notice: notice,
                 photos: photos
             )
+        }
+    }
+
+    private func showDeletedAlbumsToast(_ albums: [PhotoAlbum]) {
+        if albums.count == 1, let album = albums.first {
+            showToast(L10n.format("已删除「%@」", album.title))
+        } else {
+            showToast(L10n.format("已删除 %lld 个相簿", albums.count))
         }
     }
 
@@ -1290,6 +1471,8 @@ private struct HomeView: View {
     let progressTotalCount: Int
     let reviewedCount: Int
     let remainingCount: Int
+    /// 每年每月的整理进度，进度卡底下的小柱子和详情页都用它
+    let yearProgress: [YearProgress]
     let groups: [PhotoGroup]
     let isScanning: Bool
     let albumCount: Int
@@ -1297,6 +1480,8 @@ private struct HomeView: View {
     let resumeReviewedCount: Int
     let resumeRemainingCount: Int
     let onOpenSearch: () -> Void
+    /// 点了进度卡。每月进度详情由 ContentView 弹，它还要负责点月份后切到整理页、整理完再弹回来
+    let onOpenProgress: () -> Void
     /// 点了预览卡：合集为 nil 表示这张卡展示的是整理队列本身；
     /// 照片是卡片当时的封面，整理页要从它开始
     let onOpenOrganize: (PhotoCollectionPreview?, PhotoItem) -> Void
@@ -1305,6 +1490,7 @@ private struct HomeView: View {
     let onStartTrial: (PaywallPlan) -> Void
     let onOpenCategory: (GroupSection) -> Void
     let onOpenAlbums: () -> Void
+    let onOpenVideoCompression: () -> Void
     let onLoadNextBatch: () -> Void
     let onRequestAccess: () -> Void
     let onScan: () -> Void
@@ -1315,25 +1501,12 @@ private struct HomeView: View {
     @State private var activeHeroSlot = 0
     @State private var readyHeroIDs: Set<String> = []
     @State private var wantsHeroSwitch = false
-    /// 进度条实际画出来的比例，单独存一份才能做从 0 长出来的入场动画
-    @State private var displayedProgress: Double = 0
     /// 用户手动选中的那屏。非空时自动轮播暂停，停在这里
     @State private var pinnedHeroID: String?
     /// isVisible 的 @State 镜像：轮播循环是长驻 Task，读 let 属性拿到的是启动时的旧值，必须经 @State 才能读到最新
     @State private var isHeroRotationPaused = false
-    /// 刚在滚轮里选中、正等封面就绪再切过去的那屏
+    /// 刚在分类栏里点中、正等封面就绪再切过去的那屏
     @State private var pendingHeroID: String?
-    /// 标题滚轮：按住标题后展开，上下拖动切换分类
-    @State private var isTitleWheelActive = false
-    /// 展开那一刻停在第几项，拖动距离在它基础上换算
-    @State private var titleWheelBaseIndex = 0
-    @State private var titleWheelDrag: CGFloat = 0
-    /// 上一次震动反馈时所在的项，跨过一项才震一下
-    @State private var titleWheelLastIndex = 0
-    /// 手势被系统打断（来电、切后台）时 onEnded 不会触发，靠这个状态复位兜底收起滚轮
-    @GestureState private var isTitleWheelTouching = false
-    /// 松手后这一小段时间里按钮的点击不算数，免得选完分类顺手打开了整理页
-    @State private var heroTapSuppressedUntil = Date.distantPast
 
     /// 首页可以滚动，图片区域用固定高度就够，不必再按屏幕反推；加高一些让合集大图更有沉浸感
     private static let heroHeight: CGFloat = 320
@@ -1343,21 +1516,6 @@ private struct HomeView: View {
         GridItem(.flexible(minimum: 0), spacing: 12),
         GridItem(.flexible(minimum: 0), spacing: 12)
     ]
-    /// 进度容器还在打磨，先藏起来。开回来时卡片会加高，给小物件留出堆积和晃动的空间。
-    private static let showsProgressJar = false
-    private static let progressCardHeight: CGFloat = 158
-    private static let progressCardRadius: CGFloat = 26
-
-    /// TODO: 临时写死 70% 用来调进度容器，验证完把这里改回 actualProgress
-    private var progress: Double {
-        actualProgress
-    }
-
-    private var actualProgress: Double {
-        guard progressTotalCount > 0 else { return 0 }
-        return min(max(Double(reviewedCount) / Double(progressTotalCount), 0), 1)
-    }
-
     private var sections: [GroupSection] {
         makeGroupSections(from: groups)
     }
@@ -1366,7 +1524,12 @@ private struct HomeView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
                 titleRow
-                progressCard
+                HomeProgressCard(
+                    reviewedCount: reviewedCount,
+                    totalCount: progressTotalCount,
+                    yearProgress: yearProgress,
+                    onOpenDetail: onOpenProgress
+                )
                 heroSection
                 membershipOffer
                 groupsHeader
@@ -1374,16 +1537,12 @@ private struct HomeView: View {
                 albumsEntry
                 PrivacyFootnote()
                     .padding(.top, 4)
+                videoCompressionEntry
             }
             .padding(.horizontal, 18)
             .padding(.top, 10)
             .padding(.bottom, 22)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        // 标题滚轮展开后上下拖动归滚轮，首页不跟着滚
-        .scrollDisabled(isTitleWheelActive)
-        .onChange(of: isTitleWheelTouching) { touching in
-            if !touching { endTitleWheel() }
         }
         .overlay(alignment: .top) { resumeBanner }
         .task(id: resumeReviewedCount) {
@@ -1446,170 +1605,9 @@ private struct HomeView: View {
         }
     }
 
-    /// 进度卡：左边一个进度环、环心是百分比；右边“已整理”大数字领头，下面两格小数字（还剩 / 共计）。
-    /// 待删除数量标签栏上已经有角标，这里不再重复。
-    /// 进度容器打开时小物件在文字底下堆，所以文字带点阴影保证压在上面也读得清。
-    private var progressCard: some View {
-        ZStack(alignment: .topLeading) {
-            if Self.showsProgressJar {
-                ProgressJarView(progress: progress, cornerRadius: Self.progressCardRadius)
-            }
-
-            HStack(spacing: 18) {
-                progressDial
-
-                if progressTotalCount > 0 {
-                    progressSummary
-                } else {
-                    // 总数还没统计出来时数字都是 0，没有意义，换成一行加载提示
-                    Text("正在统计相册…")
-                        .font(.system(size: 14, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color.tidyMuted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            // 文字压在小物件上面，得靠阴影保证读得清；藏起容器时就不需要了
-            .shadow(color: Color.tidyBackground.opacity(Self.showsProgressJar ? 0.9 : 0), radius: 6)
-            .padding(16)
-        }
-        .frame(maxWidth: .infinity)
-        // 没有容器就不撑高，卡片贴着内容走，底下不留空白
-        .frame(height: Self.showsProgressJar ? Self.progressCardHeight : nil)
-        .background {
-            ZStack {
-                Color.tidySurface
-                // 进度环背后一团很淡的柠檬色光，让这张卡和其他灰卡片区分开
-                RadialGradient(
-                    colors: [Color.tidyAccent.opacity(0.13), Color.tidyAccent.opacity(0)],
-                    center: UnitPoint(x: 0.14, y: 0.5),
-                    startRadius: 0,
-                    endRadius: 160
-                )
-            }
-            .clipShape(RoundedRectangle(cornerRadius: Self.progressCardRadius, style: .continuous))
-        }
-        // 掉进来的小物件不能露到卡片外面
-        .clipShape(RoundedRectangle(cornerRadius: Self.progressCardRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Self.progressCardRadius, style: .continuous)
-                .stroke(Color.tidyHairline, lineWidth: 1)
-        )
-    }
-
-    private static let progressDialSize: CGFloat = 92
-    private static let progressDialLineWidth: CGFloat = 11
-
-    /// 进度环：从 12 点钟方向顺时针走，绿到柠檬的渐变带一点光晕，环心是百分比。
-    /// 进首页时从 0 转到当前进度，之后跟着整理结果平滑变化
-    private var progressDial: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.white.opacity(0.07), lineWidth: Self.progressDialLineWidth)
-
-            Circle()
-                // 进度很小时也留一个圆点头，不至于看起来像没开始
-                .trim(from: 0, to: displayedProgress > 0 ? max(displayedProgress, 0.012) : 0)
-                .stroke(
-                    AngularGradient(
-                        colors: [Color.tidyKeep, Color.tidyAccent],
-                        center: .center,
-                        startAngle: .degrees(0),
-                        endAngle: .degrees(360 * max(displayedProgress, 0.012))
-                    ),
-                    style: StrokeStyle(lineWidth: Self.progressDialLineWidth, lineCap: .round)
-                )
-                .rotationEffect(.degrees(-90))
-                .shadow(color: Color.tidyAccent.opacity(0.4), radius: 6)
-
-            if progressTotalCount > 0 {
-                // 数字大、百分号小，一眼先看到数
-                HStack(alignment: .firstTextBaseline, spacing: 1) {
-                    Text("\(progressPercent)")
-                        .font(.system(size: 26, weight: .heavy, design: .rounded))
-                        .contentTransition(.numericText())
-                    Text("%")
-                        .font(.system(size: 13, weight: .heavy, design: .rounded))
-                        .foregroundStyle(Color.tidyMuted)
-                }
-                .monospacedDigit()
-                .foregroundStyle(Color.tidyInk)
-            } else {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(Color.tidyAccent)
-            }
-        }
-        .frame(width: Self.progressDialSize, height: Self.progressDialSize)
-        .onAppear {
-            withAnimation(.spring(response: 0.9, dampingFraction: 0.85).delay(0.15)) {
-                displayedProgress = progress
-            }
-        }
-        .onChange(of: progress) { value in
-            withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) {
-                displayedProgress = value
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    /// 没整理完之前最多显示 99，避免 99.6% 被四舍五入成 100% 却还剩几张
-    private var progressPercent: Int {
-        progress >= 1 ? 100 : min(Int(progress * 100), 99)
-    }
-
-    /// 进度环右边的文字：“已整理”是主角用大号柠檬色数字，“还剩 / 共计”放成下面并排的两个小格
-    private var progressSummary: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("已整理")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.tidyMuted)
-                Text(reviewedCount.formatted())
-                    .font(.system(size: 32, weight: .heavy, design: .rounded))
-                    .tracking(-0.6)
-                    .monospacedDigit()
-                    .foregroundStyle(Color.tidyAccent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .contentTransition(.numericText())
-            }
-            .accessibilityElement(children: .combine)
-
-            HStack(spacing: 8) {
-                progressChip(label: "还剩", value: remainingCount, tint: .tidyInk)
-                progressChip(label: "共计", value: progressTotalCount, tint: .tidyMuted)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// 小格：浅底圆角块，左边说明、右边数字
-    private func progressChip(label: String, value: Int, tint: Color) -> some View {
-        HStack(spacing: 6) {
-            // label 是纯 String，不会自动查表，必须显式走 L10n
-            Text(L10n.text(label))
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color.tidyMuted)
-            Spacer(minLength: 0)
-            Text(value.formatted())
-                .font(.system(size: 14, weight: .heavy, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(tint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .contentTransition(.numericText())
-        }
-        .padding(.horizontal, 10)
-        .frame(maxWidth: .infinity)
-        .frame(height: 30)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .accessibilityElement(children: .combine)
-    }
-
-    /// 首页预览：第一屏“全部”是整个图库从最新开始，后面是各个合集。
-    /// 没手动选过时每 7 秒自动换下一个，标题跟着上下滚动；按住标题会展开成滚轮，上下拖动切换，
-    /// 选过之后就停在用户选的那个。
+    /// 首页预览：三屏依次是「上次整理」（整个图库的队列，从上次停下的地方接着来）、照片盲盒、最近新增。
+    /// 没手动选过时每 7 秒自动换下一个；左下角的分类栏把几个分类名都摆出来，当前的大号纯白、其余缩小半透明，
+    /// 点半透明的那个就切过去并停在那里，点当前的那个和点卡片一样直接开始整理。
     @ViewBuilder
     private var heroSection: some View {
         if !isLibraryAuthorized || (isLibraryLoading && inbox.isEmpty) {
@@ -1633,24 +1631,16 @@ private struct HomeView: View {
 
             // 点的是哪个合集、封面是哪张，整理页就从那儿开始
             Button {
-                // 刚用标题滚轮选完松手，这一下不算点卡片
-                guard !isTitleWheelActive, Date() >= heroTapSuppressedUntil else { return }
                 onOpenOrganize(slide.collection, slide.cover)
             } label: {
                 ZStack(alignment: .bottomLeading) {
                     heroCard(at: 0)
                     heroCard(at: 1)
 
-                    // 滚轮展开时压暗照片，视线集中到分类名上
-                    // 轮播卡片里正在展示的那张是 zIndex(1)，叠在上面的层必须更高，否则一切换就被新卡片盖住
-                    Color.black
-                        .opacity(isTitleWheelActive ? 0.42 : 0)
-                        .allowsHitTesting(false)
-                        .zIndex(2)
-
+                    // 轮播卡片里正在展示的那张是 zIndex(1)，叠在上面的标题必须更高，否则一切换就被新卡片盖住
                     heroTitleBlock(titleSlide)
                         .padding(.leading, 18)
-                        .padding(.bottom, 18)
+                        .padding(.bottom, 14)
                         // 右下角是“开始整理”圆钮，标题区给它让出位置
                         .padding(.trailing, 18 + PhotoCard.startButtonSize + 14)
                         .zIndex(3)
@@ -1662,7 +1652,7 @@ private struct HomeView: View {
             // 字符串插值不会查本地化表，带变量的文案统一交给 L10n.format
             .accessibilityLabel(L10n.format("整理%@ · %lld 项", L10n.text(titleSlide.title), titleSlide.count))
             .accessibilityHint("打开整理页")
-            // 旁白用户上下轻扫切换合集，对应按住标题拖动
+            // 旁白用户上下轻扫切换合集，对应点分类栏里的其他分类
             .accessibilityAdjustableAction { direction in
                 stepHero(by: direction == .increment ? 1 : -1)
             }
@@ -1670,176 +1660,77 @@ private struct HomeView: View {
         }
     }
 
-    /// 标题滚轮里每一行的高度，静止时的标题行也用这个高度，展开和收起时位置能严丝合缝
-    private static let heroTitleRowHeight: CGFloat = 38
-
-    /// 大卡左下角的标题区：分类名 + 封面日期。分类名就是切换入口——
-    /// 自动轮播时新名字从下往上推入，按住后展开成上下滚轮，松手选中。
+    /// 大卡左下角的标题区：分类栏 + 封面日期
     private func heroTitleBlock(_ slide: HeroSlide) -> some View {
-        let canSwitch = heroSlides.count > 1
+        VStack(alignment: .leading, spacing: 2) {
+            heroCategoryBar(selectedID: slide.id)
 
-        return VStack(alignment: .leading, spacing: 4) {
-            ZStack(alignment: .leading) {
-                HStack(spacing: 8) {
-                    heroTitleLabel(slide.title)
-                    if canSwitch {
-                        // 上下箭头暗示这个标题可以上下拨动
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 13, weight: .heavy))
-                            .foregroundStyle(.white.opacity(0.7))
-                    }
-                }
-                .id(slide.id)
-                .transition(.asymmetric(
-                    insertion: .move(edge: .bottom).combined(with: .opacity),
-                    removal: .move(edge: .top).combined(with: .opacity)
-                ))
-            }
-            .frame(height: Self.heroTitleRowHeight, alignment: .leading)
-            // 裁在一行高度里，换标题时像翻牌一样上下滚过去
-            .clipped()
-            // 滚轮激活时静止标题让位给滚轮中间那行，两者字号位置一致，交叉淡化看不出切换
-            .opacity(isTitleWheelActive ? 0 : 1)
-            // 滚轮挂在裁切之后，可以超出这一行向上下展开
-            .overlay(alignment: .leading) {
-                if canSwitch {
-                    heroTitleWheel
-                        .opacity(isTitleWheelActive ? 1 : 0)
-                }
-            }
-
-            // 封面那张自己的拍摄日期，提示这是合集里的哪个时间段
+            // 封面那张自己的拍摄日期，提示这是合集里的哪个时间段。
+            // 不接点击，点在日期上照样算点卡片
             Text(slide.cover.title)
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .foregroundStyle(.white.opacity(0.75))
                 .lineLimit(1)
                 .id(slide.cover.id)
                 .transition(.opacity)
-                .opacity(isTitleWheelActive ? 0 : 1)
+                .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        // 用 simultaneous：普通 .gesture 挂在 Button 里会吞掉轻点，点标题就打不开整理页了
-        .simultaneousGesture(canSwitch ? titleWheelGesture : nil)
-        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: isTitleWheelActive)
     }
 
-    private func heroTitleLabel(_ title: String) -> some View {
-        // title 是纯 String，不会自动查表，必须显式走 L10n
-        Text(L10n.text(title))
-            .font(.system(size: 30, weight: .heavy, design: .rounded))
-            .tracking(-0.4)
-            .foregroundStyle(.white)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            .frame(height: Self.heroTitleRowHeight, alignment: .leading)
-    }
-
-    /// 按住标题后展开的滚轮：当前项居中，上下的分类越远越小越淡，上下两端再用渐变遮罩淡出
-    private var heroTitleWheel: some View {
-        let position = titleWheelPosition
-
-        return ZStack(alignment: .leading) {
-            ForEach(Array(heroSlides.enumerated()), id: \.element.id) { index, slide in
-                let distance = abs(CGFloat(index) - position)
-                // 只画中间附近几行，离得远的反正被遮罩挡住
-                if distance < 3 {
-                    heroTitleLabel(slide.title)
-                        .scaleEffect(1 - min(distance, 2) * 0.14, anchor: .leading)
-                        .opacity(1 - Double(min(distance, 2.2)) * 0.38)
-                        .offset(y: (CGFloat(index) - position) * Self.heroTitleRowHeight)
-                }
-            }
+    /// 分类栏：所有分类名排成一行，当前的大号纯白，其余小一号、半透明，
+    /// 一眼看得出这里还有别的分类可以换。英文、俄文放不下时整行换小一号字，再不行再小一号。
+    private func heroCategoryBar(selectedID: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            heroCategoryRow(selectedID: selectedID, selectedSize: 24, otherSize: 15)
+            heroCategoryRow(selectedID: selectedID, selectedSize: 20, otherSize: 13)
+            // 最后一档允许压缩字号，再长的译名也不会顶到右下角的圆钮
+            heroCategoryRow(selectedID: selectedID, selectedSize: 17, otherSize: 12, allowsShrinking: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: Self.heroTitleRowHeight * 5)
-        .mask {
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .black, location: 0.3),
-                    .init(color: .black, location: 0.7),
-                    .init(color: .clear, location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        .allowsHitTesting(false)
+        .animation(.spring(response: 0.32, dampingFraction: 0.85), value: selectedID)
+        // 整卡已经带了旁白的上下轻扫切换，这里不再让旁白逐个念分类名
         .accessibilityHidden(true)
     }
 
-    /// 滚轮当前停在第几项（带小数，拖动时连续变化）。手指往上推，下一项从下面滚上来；
-    /// 拖过两端只走三分之一，像系统滚轮那样有阻尼
-    private var titleWheelPosition: CGFloat {
-        let raw = CGFloat(titleWheelBaseIndex) - titleWheelDrag / Self.heroTitleRowHeight
-        let maxIndex = CGFloat(max(heroSlides.count - 1, 0))
-        if raw < 0 { return raw / 3 }
-        if raw > maxIndex { return maxIndex + (raw - maxIndex) / 3 }
-        return raw
-    }
-
-    private var titleWheelIndex: Int {
-        min(max(Int(titleWheelPosition.rounded()), 0), max(heroSlides.count - 1, 0))
-    }
-
-    /// 先按住 0.25 秒展开滚轮，再拖动切换。按住前手指一动就失败，首页照常上下滚动
-    private var titleWheelGesture: some Gesture {
-        LongPressGesture(minimumDuration: 0.25, maximumDistance: 10)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .updating($isTitleWheelTouching) { value, state, _ in
-                if case .second(true, _) = value { state = true }
+    private func heroCategoryRow(
+        selectedID: String,
+        selectedSize: CGFloat,
+        otherSize: CGFloat,
+        allowsShrinking: Bool = false
+    ) -> some View {
+        HStack(alignment: .lastTextBaseline, spacing: allowsShrinking ? 10 : 14) {
+            ForEach(heroSlides, id: \.id) { slide in
+                let isSelected = slide.id == selectedID
+                // title 是纯 String，不会自动查表，必须显式走 L10n
+                Text(L10n.text(slide.title))
+                    .font(.system(size: isSelected ? selectedSize : otherSize, weight: .heavy, design: .rounded))
+                    .tracking(isSelected ? -0.4 : 0)
+                    .foregroundStyle(.white.opacity(isSelected ? 1 : 0.45))
+                    .lineLimit(1)
+                    .minimumScaleFactor(allowsShrinking ? 0.6 : 1)
+                    .fixedSize(horizontal: !allowsShrinking, vertical: false)
+                    // 压缩时当前分类最后才缩，保证它始终最显眼
+                    .layoutPriority(isSelected ? 1 : 0)
+                    .shadow(color: .black.opacity(0.3), radius: 6, y: 1)
+                    // 上下多留一点点击范围，半透明的小字也好点中
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    // 子视图的点击手势优先于外层卡片按钮，点分类名只切换，不会顺手打开整理页
+                    .onTapGesture { tapHeroCategory(slide) }
             }
-            .onChanged { value in
-                guard case let .second(true, drag) = value else { return }
-                if !isTitleWheelActive { beginTitleWheel() }
-                updateTitleWheel(translation: drag?.translation.height ?? 0)
-            }
-            .onEnded { _ in
-                endTitleWheel()
-            }
-    }
-
-    @MainActor
-    private func beginTitleWheel() {
-        titleWheelBaseIndex = heroSlides.firstIndex { $0.id == highlightedHeroID } ?? 0
-        titleWheelDrag = 0
-        titleWheelLastIndex = titleWheelBaseIndex
-        isTitleWheelActive = true
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.8)
-    }
-
-    @MainActor
-    private func updateTitleWheel(translation: CGFloat) {
-        titleWheelDrag = translation
-        let index = titleWheelIndex
-        if index != titleWheelLastIndex {
-            titleWheelLastIndex = index
-            UISelectionFeedbackGenerator().selectionChanged()
         }
     }
 
-    /// 松手：滚轮吸附到最近的一项并收起，然后切到那一屏并钉住
+    /// 点当前分类等于点卡片；点别的分类就切过去并钉住
     @MainActor
-    private func endTitleWheel() {
-        guard isTitleWheelActive, heroSlides.indices.contains(titleWheelIndex) else {
-            isTitleWheelActive = false
+    private func tapHeroCategory(_ slide: HeroSlide) {
+        guard slide.id != highlightedHeroID else {
+            onOpenOrganize(slide.collection, slide.cover)
             return
         }
-
-        let index = titleWheelIndex
-        let id = heroSlides[index].id
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-            titleWheelBaseIndex = index
-            titleWheelDrag = 0
-        }
-        isTitleWheelActive = false
-        heroTapSuppressedUntil = Date().addingTimeInterval(0.4)
-        // 按住又放回原处不算切换
-        if id != highlightedHeroID {
-            AnalyticsReporter.shared.track(.homeCollectionSwitch(method: "wheel", collection: id))
-        }
-        selectHero(id)
+        AnalyticsReporter.shared.track(.homeCollectionSwitch(method: "tab", collection: slide.id))
+        selectHero(slide.id)
     }
 
     /// 旁白的上下轻扫：按顺序切到前一个或后一个合集
@@ -1852,10 +1743,10 @@ private struct HomeView: View {
         selectHero(heroSlides[target].id)
     }
 
-    /// 轮播的一屏内容：第一屏固定是整个图库，后面是各个合集
+    /// 轮播的一屏内容：第一屏固定是整个图库（上次整理），后面是照片盲盒和最近新增
     private struct HeroSlide {
         let id: String
-        /// 卡片上的大标题，也是标题滚轮里的一行
+        /// 分类栏里的名字，选中时就是卡片上的大标题
         let title: String
         /// 已经本地化好的范围说明，例如「最近一周」「2024年10月」
         let scopeText: String
@@ -1871,12 +1762,12 @@ private struct HomeView: View {
     private var heroSlides: [HeroSlide] {
         var slides: [HeroSlide] = []
 
-        // 整理队列本来就是按拍摄时间从新到旧、跳过已整理的，队首就是最新一张没整理过的
+        // 整理队列按拍摄时间从新到旧、跳过已整理的，队首就是上次停下的地方
         if let cover = inbox.first {
             slides.append(HeroSlide(
                 id: Self.allSlideID,
-                title: "全部照片",
-                scopeText: L10n.text("从最新一张开始"),
+                title: "上次整理",
+                scopeText: L10n.text("从上次停下的地方继续"),
                 // 图库里所有没整理过的，不只是已经装进队列的这一批
                 count: remainingCount > 0 ? remainingCount : inbox.count,
                 symbol: "photo.on.rectangle.angled",
@@ -1886,10 +1777,12 @@ private struct HomeView: View {
         }
 
         slides += collections.map { collection in
-            HeroSlide(
+            // 盲盒今天这批开完了还留着这屏，范围说明换成「明天再来」
+            let isFinishedBlindBox = collection.kind.isBlindBox && collection.count == 0
+            return HeroSlide(
                 id: collection.id,
                 title: collection.kind.title,
-                scopeText: collection.kind.scopeText,
+                scopeText: isFinishedBlindBox ? L10n.text("今日已开完 · 明天再来") : collection.kind.scopeText,
                 count: collection.count,
                 symbol: collection.kind.symbol,
                 cover: collection.cover,
@@ -1973,14 +1866,14 @@ private struct HomeView: View {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(7))
             guard !Task.isCancelled else { return }
-            // 用户手动选过就不再自动换；正按着标题滚轮挑选时也别在底下换图；首页被隐藏时也不换
-            guard pinnedHeroID == nil, !isTitleWheelActive, !isHeroRotationPaused else { continue }
+            // 用户手动选过就不再自动换；首页被隐藏时也不换
+            guard pinnedHeroID == nil, !isHeroRotationPaused else { continue }
             wantsHeroSwitch = true
             advanceHeroIfReady()
         }
     }
 
-    /// 用标题滚轮选中了某个分类：钉住这一屏，把它放进背后的槽位，封面就绪就交叉淡化过去
+    /// 在分类栏里点中了某个分类：钉住这一屏，把它放进背后的槽位，封面就绪就交叉淡化过去
     @MainActor
     private func selectHero(_ id: String) {
         pinnedHeroID = id
@@ -2025,9 +1918,7 @@ private struct HomeView: View {
     @MainActor
     private func advanceHeroIfReady(force: Bool = false) {
         let nextSlot = activeHeroSlot == 0 ? 1 : 0
-        // 滚轮展开期间照片保持不动，松手选完再统一切
         guard wantsHeroSwitch,
-              force || !isTitleWheelActive,
               let nextSlide = slide(at: nextSlot),
               force || readyHeroIDs.contains(nextSlide.cover.id) else { return }
 
@@ -2257,6 +2148,21 @@ private struct HomeView: View {
         }
     }
 
+    private var videoCompressionEntry: some View {
+        EntryRow(
+            symbol: "arrow.down.right.and.arrow.up.left",
+            tint: .tidyCyan,
+            title: L10n.text("视频压缩"),
+            subtitle: L10n.text("保留拍摄时间、位置和相簿顺序"),
+            action: onOpenVideoCompression
+        )
+        .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous)
+                .stroke(Color.tidyHairline, lineWidth: 1)
+        )
+    }
+
     @ViewBuilder
     private var resumeBanner: some View {
         if isResumeBannerVisible {
@@ -2354,7 +2260,7 @@ private struct CardPressStyle: ButtonStyle {
     }
 }
 
-/// 首页上的入口行：图标、标题、内容量，右边一个箭头。目前只有相册管理在用
+/// 首页上的入口行：图标、标题、说明和右侧箭头
 private struct EntryRow: View {
     let symbol: String
     let tint: Color
@@ -2554,57 +2460,68 @@ private struct CategoryDetailView: View {
     }
 }
 
-/// 相册管理：列出用户自己的相簿，可以新建、打开、删除
+/// 相册管理：列出用户自己的相簿，可以新建、打开、合并和删除
 private struct AlbumsView: View {
+    private struct MergeSelection: Identifiable {
+        let id = UUID()
+        let albums: [PhotoAlbum]
+    }
+
     let albums: [PhotoAlbum]
     let loadingAlbumID: String?
     let onBack: () -> Void
     let onOpenAlbum: (PhotoAlbum) -> Void
     let onCreateAlbum: (String) -> Void
-    let onDeleteAlbum: (PhotoAlbum) -> Void
+    let onDeleteAlbums: ([PhotoAlbum]) async -> Bool
+    let onMergeAlbums: ([PhotoAlbum], AlbumMergeDestination) async throws -> AlbumMergeResult
+    let onDeleteMergedSources: (AlbumMergeResult) async -> Bool
 
     @State private var isNaming = false
     @State private var newAlbumName = ""
-    @State private var albumPendingDeletion: PhotoAlbum?
+    @State private var isSelecting = false
+    @State private var selectedAlbumIDs: Set<String> = []
+    @State private var isConfirmingDeletion = false
+    @State private var isDeleting = false
+    @State private var mergeSelection: MergeSelection?
+
+    private var selectedAlbums: [PhotoAlbum] {
+        albums.filter { $0.canDelete && selectedAlbumIDs.contains($0.id) }
+    }
 
     var body: some View {
+        let selection = selectedAlbums
+
         VStack(spacing: 0) {
             header
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 12) {
+                Group {
                     if albums.isEmpty {
                         emptyCard
                     } else {
-                        VStack(spacing: 0) {
-                            ForEach(Array(albums.enumerated()), id: \.element.id) { index, album in
-                                if index > 0 {
-                                    Divider()
-                                        .overlay(Color.tidyHairline)
-                                        .padding(.leading, 66)
-                                }
-                                albumRow(album)
-                            }
-                        }
-                        .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                .stroke(Color.tidyHairline, lineWidth: 1)
+                        AlbumList(
+                            albums: albums,
+                            selectedAlbumIDs: isSelecting ? selectedAlbumIDs : nil,
+                            loadingAlbumID: loadingAlbumID,
+                            canTapAlbum: { isSelecting ? $0.canDelete : $0.count > 0 },
+                            onTapAlbum: tapAlbum
                         )
                     }
-
-                    Text("删除相簿只是解散这个分类，里面的照片仍然留在图库里。")
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
-                        .foregroundStyle(Color.tidyMuted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 2)
                 }
                 .padding(.horizontal, 18)
                 .padding(.bottom, 24)
             }
+
+            if isSelecting {
+                selectionBar(selection: selection)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.tidyBackground)
+        .disabled(isDeleting)
+        .onChange(of: albums) { updated in
+            selectedAlbumIDs.formIntersection(updated.lazy.filter(\.canDelete).map(\.id))
+        }
         .alert("新建相簿", isPresented: $isNaming) {
             TextField("相簿名称", text: $newAlbumName)
             Button("取消", role: .cancel) { }
@@ -2615,30 +2532,37 @@ private struct AlbumsView: View {
             }
         }
         .alert(
-            // 插值后的标题不再是本地化 key，用 Text + L10n.format 保证英文环境也能翻译
-            Text(L10n.format("删除相簿「%@」？", albumPendingDeletion?.title ?? "")),
-            isPresented: Binding(
-                get: { albumPendingDeletion != nil },
-                set: { if !$0 { albumPendingDeletion = nil } }
-            )
-        ) {
-            Button("取消", role: .cancel) { albumPendingDeletion = nil }
-            Button("删除相簿", role: .destructive) {
-                if let album = albumPendingDeletion { onDeleteAlbum(album) }
-                albumPendingDeletion = nil
+            Text(deletionTitle(for: selection)),
+            isPresented: $isConfirmingDeletion,
+            presenting: selection
+        ) { albums in
+            Button("取消", role: .cancel) { }
+            Button("删除", role: .destructive) {
+                deleteAlbums(albums)
             }
-        } message: {
-            Text("相簿里的照片不会被删除。")
+        } message: { _ in
+            Text("照片和视频会保留在图库中。")
+        }
+        .sheet(item: $mergeSelection) { batch in
+            AlbumMergeView(
+                albums: albums.filter(\.canAddContent),
+                onMerge: { destination in try await onMergeAlbums(batch.albums, destination) },
+                onDeleteSources: onDeleteMergedSources,
+                onMerged: endSelection
+            )
+            .presentationDetents([.medium, .large])
         }
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
+        let canSelect = loadingAlbumID == nil && albums.contains(where: \.canDelete)
+
+        return HStack(spacing: 8) {
             Button(action: onBack) {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 23, weight: .bold))
+                    .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(Color.tidyInk)
-                    .frame(width: 54, height: 54)
+                    .frame(width: 44, height: 44)
                     .background(Color.tidySurface, in: Circle())
             }
             .buttonStyle(.plain)
@@ -2647,79 +2571,134 @@ private struct AlbumsView: View {
             Text("相册管理")
                 .font(.system(size: 22, weight: .bold, design: .rounded))
                 .foregroundStyle(Color.tidyInk)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
 
             Spacer(minLength: 0)
 
             Button {
-                newAlbumName = ""
-                isNaming = true
+                if isSelecting {
+                    endSelection()
+                } else {
+                    isSelecting = true
+                }
             } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(Color.tidyAccent)
-                    .frame(width: 44, height: 44)
-                    .background(Color.tidySurface, in: Circle())
-                    .overlay(Circle().stroke(Color.tidyHairline, lineWidth: 1))
+                Text(L10n.text(isSelecting ? "取消" : "多选"))
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundStyle(isSelecting ? Color.tidyInk : Color.tidyAccent)
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(Color.tidySurface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.tidyHairline, lineWidth: 1))
+                    .fixedSize()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("新建相簿")
+            .disabled(!isSelecting && !canSelect)
+            .opacity(isSelecting || canSelect ? 1 : 0.45)
+
+            if !isSelecting {
+                Button {
+                    newAlbumName = ""
+                    isNaming = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(Color.tidyAccent)
+                        .frame(width: 44, height: 44)
+                        .background(Color.tidySurface, in: Circle())
+                        .overlay(Circle().stroke(Color.tidyHairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("新建相簿")
+            }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .background(Color.tidyBackground)
     }
 
-    private func albumRow(_ album: PhotoAlbum) -> some View {
-        HStack(spacing: 14) {
-            Button {
-                guard album.count > 0 else { return }
-                onOpenAlbum(album)
-            } label: {
-                HStack(spacing: 14) {
-                    Image(systemName: "rectangle.stack")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Color.tidyAccent)
-                        .frame(width: 38, height: 38)
-                        .background(Color.tidyAccent.opacity(0.13), in: Circle())
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(album.title)
-                            .font(.system(size: 17, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color.tidyInk)
-                            .lineLimit(1)
-                        Text(album.count > 0 ? L10n.format("%@ 项", album.count.formatted()) : L10n.text("空相簿"))
-                            .font(.system(size: 13, weight: .medium, design: .rounded))
-                            .foregroundStyle(Color.tidyMuted)
-                    }
-
-                    Spacer(minLength: 0)
-
-                    if loadingAlbumID == album.id {
-                        ProgressView()
-                            .tint(Color.tidyAccent)
-                    } else if album.count > 0 {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(Color.tidyMuted.opacity(0.7))
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                albumPendingDeletion = album
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.tidyMuted)
-                    .frame(width: 34, height: 34)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L10n.format("删除相簿 %@", album.title))
+    private func tapAlbum(_ album: PhotoAlbum) {
+        guard isSelecting else {
+            onOpenAlbum(album)
+            return
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        if selectedAlbumIDs.contains(album.id) {
+            selectedAlbumIDs.remove(album.id)
+        } else {
+            selectedAlbumIDs.insert(album.id)
+        }
+    }
+
+    private func selectionBar(selection: [PhotoAlbum]) -> some View {
+        let selectedCount = selection.count
+
+        return HStack(spacing: 8) {
+            Text(L10n.format("已选 %lld 个", selectedCount))
+                .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                .foregroundStyle(Color.tidyInk)
+
+            Spacer(minLength: 0)
+
+            Button {
+                mergeSelection = MergeSelection(albums: selection)
+            } label: {
+                Text("合并")
+                    .font(.system(.subheadline, design: .rounded).weight(.bold))
+                    .foregroundStyle(Color.tidyOnAccent)
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(Color.tidyAccent, in: Capsule())
+                    .opacity(selectedCount < 2 ? 0.45 : 1)
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedCount < 2)
+
+            Button(role: .destructive) {
+                isConfirmingDeletion = true
+            } label: {
+                HStack(spacing: 8) {
+                    if isDeleting {
+                        ProgressView().tint(Color.tidyDanger)
+                    }
+                    Text("删除")
+                        .font(.system(.subheadline, design: .rounded).weight(.bold))
+                }
+                .foregroundStyle(Color.tidyDanger)
+                .padding(.horizontal, 20)
+                .frame(minHeight: 44)
+                .background(Color.tidyDanger.opacity(0.12), in: Capsule())
+                .opacity(selectedCount == 0 ? 0.45 : 1)
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedCount == 0)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+        .background(Color.tidySurface.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) { Divider().overlay(Color.tidyHairline) }
+    }
+
+    private func deletionTitle(for albums: [PhotoAlbum]) -> String {
+        if albums.count == 1, let album = albums.first {
+            return L10n.format("删除相簿「%@」？", album.title)
+        }
+        return L10n.format("删除 %lld 个相簿？", albums.count)
+    }
+
+    private func endSelection() {
+        isSelecting = false
+        selectedAlbumIDs.removeAll()
+    }
+
+    private func deleteAlbums(_ albums: [PhotoAlbum]) {
+        guard !isDeleting, !albums.isEmpty else { return }
+        isDeleting = true
+        Task {
+            if await onDeleteAlbums(albums) {
+                endSelection()
+            }
+            isDeleting = false
+        }
     }
 
     private var emptyCard: some View {
@@ -2739,6 +2718,308 @@ private struct AlbumsView: View {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .stroke(Color.tidyHairline, lineWidth: 1)
         )
+    }
+}
+
+private struct AlbumMergeView: View {
+    let albums: [PhotoAlbum]
+    let onMerge: (AlbumMergeDestination) async throws -> AlbumMergeResult
+    let onDeleteSources: (AlbumMergeResult) async -> Bool
+    let onMerged: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var newAlbumName = ""
+    @State private var isNaming = false
+    @State private var targetAlbum: PhotoAlbum?
+    @State private var isConfirmingTarget = false
+    @State private var result: AlbumMergeResult?
+    @State private var isConfirmingSourceDeletion = false
+    @State private var isWorking = false
+    @State private var mergeError: AlbumMergeError?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView(.vertical, showsIndicators: false) {
+                if let result {
+                    mergeSummary(result)
+                        .padding(.horizontal, 18)
+                } else {
+                    destinationList
+                        .padding(.horizontal, 18)
+                }
+            }
+            .background(Color.tidyBackground.ignoresSafeArea())
+            .navigationTitle(L10n.text(result == nil ? "选择目标相簿" : "合并相簿"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if result == nil {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("取消") { dismiss() }
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let mergeError {
+                    errorMessage(mergeError)
+                }
+            }
+            .overlay {
+                if isWorking {
+                    ProgressView()
+                        .tint(Color.tidyAccent)
+                        .padding(20)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                }
+            }
+            .disabled(isWorking)
+            .alert("新建相簿", isPresented: $isNaming) {
+                TextField("相簿名称", text: $newAlbumName)
+                Button("取消", role: .cancel) { }
+                Button("合并") {
+                    let name = newAlbumName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { return }
+                    merge(into: .newAlbum(name: name))
+                }
+            }
+            .alert(
+                Text(L10n.format("合并到「%@」？", targetAlbum?.title ?? "")),
+                isPresented: $isConfirmingTarget,
+                presenting: targetAlbum
+            ) { target in
+                Button("取消", role: .cancel) { }
+                Button("合并") { merge(into: .existing(target)) }
+            }
+            .alert(
+                Text(L10n.format("删除 %lld 个原相簿？", result?.sourceAlbumIDs.count ?? 0)),
+                isPresented: $isConfirmingSourceDeletion,
+                presenting: result
+            ) { result in
+                Button("取消", role: .cancel) { }
+                Button("删除", role: .destructive) { deleteSources(of: result) }
+            } message: { _ in
+                Text("照片和视频会保留在图库中。")
+            }
+        }
+        .interactiveDismissDisabled(isWorking)
+    }
+
+    private var destinationList: some View {
+        VStack(spacing: 12) {
+            Button {
+                newAlbumName = ""
+                isNaming = true
+            } label: {
+                Label("新建相簿", systemImage: "plus")
+                    .font(.system(.body, design: .rounded).weight(.semibold))
+                    .foregroundStyle(Color.tidyAccent)
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 16))
+            }
+            .buttonStyle(.plain)
+
+            if !albums.isEmpty {
+                AlbumList(albums: albums, onTapAlbum: { album in
+                    targetAlbum = album
+                    isConfirmingTarget = true
+                })
+            }
+        }
+        .padding(.top, 8)
+        .padding(.bottom, 24)
+    }
+
+    private func mergeSummary(_ result: AlbumMergeResult) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L10n.format("已合并到「%@」", result.targetTitle))
+                .font(.system(.title3, design: .rounded).weight(.bold))
+                .foregroundStyle(Color.tidyInk)
+
+            Button {
+                dismiss()
+            } label: {
+                Text("保留原相簿")
+                    .font(.system(.body, design: .rounded).weight(.semibold))
+                    .foregroundStyle(Color.tidyOnAccent)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color.tidyAccent, in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button(role: .destructive) {
+                isConfirmingSourceDeletion = true
+            } label: {
+                Text("删除原相簿")
+                    .font(.system(.body, design: .rounded).weight(.semibold))
+                    .foregroundStyle(Color.tidyDanger)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color.tidyDanger.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(18)
+        .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 24))
+        .padding(.top, 8)
+        .padding(.bottom, 24)
+    }
+
+    private func errorMessage(_ error: AlbumMergeError) -> some View {
+        let message: String
+        switch error {
+        case .fullPhotoAccessRequired:
+            message = "合并相簿需要完全访问照片。"
+        case .mergeFailed:
+            message = "合并相簿失败，请检查相簿状态后重试。"
+        case .sourceDeletionFailed:
+            message = "无法删除原相簿，请检查相簿状态。"
+        }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.text(message))
+                .foregroundStyle(Color.tidyInk)
+            if case .fullPhotoAccessRequired = error {
+                Button("打开设置") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                }
+                .foregroundStyle(Color.tidyAccent)
+            }
+        }
+        .font(.system(.subheadline, design: .rounded).weight(.medium))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(Color.tidySurface.ignoresSafeArea(edges: .bottom))
+    }
+
+    private func merge(into destination: AlbumMergeDestination) {
+        guard !isWorking else { return }
+        isWorking = true
+        mergeError = nil
+        Task {
+            do {
+                result = try await onMerge(destination)
+                onMerged()
+            } catch {
+                mergeError = error as? AlbumMergeError ?? .mergeFailed
+            }
+            isWorking = false
+        }
+    }
+
+    private func deleteSources(of result: AlbumMergeResult) {
+        guard !isWorking else { return }
+        isWorking = true
+        mergeError = nil
+        Task {
+            if await onDeleteSources(result) {
+                dismiss()
+            } else {
+                mergeError = .sourceDeletionFailed
+            }
+            isWorking = false
+        }
+    }
+}
+
+/// 相册管理与添加相簿共用的预览列表。
+private struct AlbumList: View {
+    let albums: [PhotoAlbum]
+    /// 传入勾选集合时显示多选控件。
+    var selectedAlbumIDs: Set<String>? = nil
+    var loadingAlbumID: String? = nil
+    var canTapAlbum: (PhotoAlbum) -> Bool = { _ in true }
+    let onTapAlbum: (PhotoAlbum) -> Void
+
+    @Environment(\.displayScale) private var displayScale
+    private let thumbnailSize: CGFloat = 42
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+
+        LazyVStack(spacing: 0) {
+            ForEach(Array(albums.enumerated()), id: \.element.id) { index, album in
+                if index > 0 {
+                    Divider()
+                        .overlay(Color.tidyHairline)
+                        .padding(.horizontal, 14)
+                }
+                albumRow(album)
+            }
+        }
+        .background(Color.tidySurface, in: shape)
+        .overlay {
+            shape.strokeBorder(Color.tidyHairline, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .clipShape(shape)
+    }
+
+    private func albumRow(_ album: PhotoAlbum) -> some View {
+        let isSelected = selectedAlbumIDs?.contains(album.id) == true
+        let isEnabled = canTapAlbum(album)
+
+        return Button {
+            onTapAlbum(album)
+        } label: {
+            HStack(spacing: 12) {
+                if selectedAlbumIDs != nil {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundStyle(isSelected ? Color.tidyAccent : Color.tidyMuted)
+                        .opacity(isEnabled ? 1 : 0.35)
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(album.title)
+                        .font(.system(.body, design: .rounded).weight(.bold))
+                        .foregroundStyle(Color.tidyInk)
+                        .lineLimit(2)
+                    Text(L10n.format("%@ 项", album.count.formatted(.number.locale(L10n.locale))))
+                        .font(.system(.footnote, design: .rounded).weight(.medium))
+                        .foregroundStyle(Color.tidyMuted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !album.previewAssetIdentifiers.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(album.previewAssetIdentifiers, id: \.self) { identifier in
+                            PhotoThumbnail(assetIdentifier: identifier, targetPixelSize: thumbnailSize * displayScale) {
+                                Color.tidyElevated
+                                    .overlay {
+                                        Image(systemName: "photo")
+                                            .font(.system(size: 14, weight: .medium))
+                                            .foregroundStyle(Color.tidyMuted)
+                                    }
+                            }
+                            .frame(width: thumbnailSize, height: thumbnailSize)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
+                    .fixedSize()
+                    .overlay {
+                        if loadingAlbumID == album.id {
+                            ProgressView()
+                                .tint(Color.tidyAccent)
+                                .padding(6)
+                                .background(Color.tidyBackground.opacity(0.85), in: Circle())
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: thumbnailSize)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(isSelected ? Color.tidyAccent.opacity(0.08) : .clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .accessibilityLabel(L10n.format("%@，%lld 项", album.title, album.count))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -3217,6 +3498,7 @@ private struct OrganizeView: View {
                     onUndo: undoLast,
                     onAdd: inbox.isEmpty ? nil : { isAlbumPickerPresented = true },
                     onClose: { presentCompletion(finishedQueue: false) },
+                    onShareFailure: { hint = ToastMessage("分享失败，请重试") },
                     albums: albums,
                     onAddToAlbum: { addCurrentPhoto(to: $0) }
                 )
@@ -3837,46 +4119,39 @@ private struct AlbumPickerView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
+            ScrollView(.vertical, showsIndicators: false) {
+                Group {
+                    if albums.isEmpty {
+                        Text("还没有相簿，新建一个吧")
+                            .font(.system(size: 14, weight: .medium, design: .rounded))
+                            .foregroundStyle(Color.tidyMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(18)
+                            .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    } else {
+                        AlbumList(albums: albums, onTapAlbum: { album in
+                            onPick(album)
+                            dismiss()
+                        })
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .background(Color.tidyBackground.ignoresSafeArea())
+            .navigationTitle("加入相簿")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
                     Button {
                         newAlbumName = ""
                         isNaming = true
                     } label: {
-                        Label("新建相簿", systemImage: "plus.rectangle.on.folder")
-                            .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        Image(systemName: "plus")
                     }
+                    .accessibilityLabel("新建相簿")
                 }
-
-                Section {
-                    if albums.isEmpty {
-                        Text("还没有相簿，新建一个吧")
-                            .font(.system(size: 14, weight: .medium, design: .rounded))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(albums) { album in
-                            Button {
-                                onPick(album)
-                                dismiss()
-                            } label: {
-                                HStack {
-                                    Text(album.title)
-                                        .font(.system(size: 16, weight: .semibold, design: .rounded))
-                                    Spacer()
-                                    Text("\(album.count.formatted())")
-                                        .font(.system(size: 14, weight: .medium, design: .rounded))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                } header: {
-                    Text("我的相簿")
-                }
-            }
-            .navigationTitle("加入相簿")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("取消") { dismiss() }
                 }
@@ -4012,7 +4287,7 @@ private struct PhotoCard: View {
 
                 Spacer(minLength: 0)
 
-                // 左下角的标题和日期由首页叠在上层（要做滚轮切换），这里只留右下角的圆钮
+                // 左下角的分类栏和日期由首页叠在上层（要做分类切换），这里只留右下角的圆钮
                 HStack {
                     Spacer(minLength: 0)
 
@@ -4070,49 +4345,6 @@ private struct PhotoCard: View {
     }
 }
 
-/// 体积与云端标识，图库没给体积时后台补齐。整理页使用，首页预览不展示。
-private struct PhotoStorageChip: View {
-    let photo: PhotoItem
-
-    @State private var resolvedStorage: AssetStorageInfo?
-
-    private var storage: AssetStorageInfo? {
-        if photo.byteSize > 0 {
-            return AssetStorageInfo(byteSize: photo.byteSize, isInCloud: photo.isInCloud)
-        }
-        return resolvedStorage
-    }
-
-    var body: some View {
-        Group {
-            if let storage {
-                HStack(spacing: 5) {
-                    // 只有云端照片才加标识，本机照片直接显示大小
-                    if storage.isInCloud {
-                        Image(systemName: "icloud")
-                            .font(.system(size: 11, weight: .bold))
-                    }
-                    Text(ByteSizeText.full(storage.byteSize))
-                }
-                .font(.system(size: 12, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
-                // 和返回按钮同一套毛玻璃，压在模糊背景上也读得清
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(.white.opacity(0.1), lineWidth: 1))
-            }
-        }
-        .task(id: photo.id) {
-            guard photo.byteSize == 0,
-                  let identifier = photo.assetIdentifier,
-                  let info = await AssetStorage.info(forAssetIdentifier: identifier) else { return }
-            resolvedStorage = info
-        }
-    }
-}
-
 /// 整理页顶部进度条的数据。文案由调用方拼好并本地化，比例单独给，进度条才画得出来
 private struct SwipeProgress: Equatable {
     let text: String
@@ -4145,8 +4377,28 @@ private struct SwipeDragFeedback: Equatable {
     }
 }
 
+/// 整理页卡片浮层统一底色：深色毛玻璃 + 细描边，压在亮色照片上也读得清。
+/// 传 fill 时换成实心（比如实况播放中的高亮）
+private struct OrganizeChromeBackground: ViewModifier {
+    var fill: Color?
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if let fill {
+                    Capsule().fill(fill)
+                } else {
+                    Capsule().fill(.ultraThinMaterial)
+                        .overlay(Capsule().fill(.black.opacity(0.25)))
+                }
+            }
+            .overlay(Capsule().strokeBorder(.white.opacity(fill == nil ? 0.14 : 0), lineWidth: 1))
+            .environment(\.colorScheme, .dark)
+    }
+}
+
 /// 整理页按钮的按压反馈：按下微缩，松开回弹
-private struct SwipePressStyle: ButtonStyle {
+struct SwipePressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.9 : 1)
@@ -4154,68 +4406,7 @@ private struct SwipePressStyle: ButtonStyle {
     }
 }
 
-/// 整理页的氛围背景：取当前照片的一张小图糊开铺满，代替纯黑底。
-/// 只要极小的图，模糊后看不出像素，加载快也不占内存。
-private struct AmbientBackdrop: View {
-    let photo: PhotoItem
-
-    @State private var loadedImage: UIImage?
-    @State private var requestID: PHImageRequestID?
-
-    var body: some View {
-        // 由 Color.clear 定尺寸，铺满后的溢出部分裁掉，不会把布局撑大
-        Color.clear
-            .overlay {
-                if let image = photo.image ?? loadedImage {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .blur(radius: 40, opaque: true)
-                        .saturation(1.25)
-                        .transition(.opacity)
-                }
-            }
-            .clipped()
-            .animation(.easeOut(duration: 0.3), value: loadedImage != nil)
-            .task(id: photo.id) { requestImageIfNeeded() }
-            .onDisappear(perform: cancelRequest)
-    }
-
-    private func requestImageIfNeeded() {
-        cancelRequest()
-        loadedImage = nil
-
-        guard photo.image == nil,
-              let identifier = photo.assetIdentifier,
-              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject
-        else { return }
-
-        let options = PHImageRequestOptions()
-        // 背景要糊掉，最快的低清版本就够用
-        options.deliveryMode = .fastFormat
-        options.resizeMode = .fast
-        options.isNetworkAccessAllowed = true
-
-        requestID = PHImageManager.default().requestImage(
-            for: asset,
-            targetSize: CGSize(width: 96, height: 96),
-            contentMode: .aspectFill,
-            options: options
-        ) { image, info in
-            guard let image,
-                  (info?[PHImageCancelledKey] as? Bool) != true else { return }
-            DispatchQueue.main.async { loadedImage = image }
-        }
-    }
-
-    private func cancelRequest() {
-        guard let requestID else { return }
-        PHImageManager.default().cancelImageRequest(requestID)
-        self.requestID = nil
-    }
-}
-
-/// 全屏整理：模糊氛围底上悬浮一张照片卡，上下左右滑或底部操作栏做决定
+/// 全屏整理：上下左右滑动照片，或使用底部操作栏做决定
 private struct FullScreenSwipeView: View {
     /// 第一张是当前照片，后面的只做预载
     let photos: [PhotoItem]
@@ -4235,6 +4426,8 @@ private struct FullScreenSwipeView: View {
     /// 只有整理页需要“添加”，分组里的标记模式传 nil 就不显示
     var onAdd: (() -> Void)?
     let onClose: () -> Void
+    /// 整理页用自己的提示条显示分享失败。
+    var onShareFailure: (() -> Void)?
     /// 滑动挑相簿用的候选列表；为空时“加入相簿”方向自动失效
     var albums: [PhotoAlbum] = []
     var onAddToAlbum: ((PhotoAlbum) -> Void)?
@@ -4267,7 +4460,7 @@ private struct FullScreenSwipeView: View {
     private static let albumStripSlide: CGFloat = 36
     /// 中间图片/视频的圆角
     private static let photoCornerRadius: CGFloat = 22
-    /// 照片卡左右留出的空隙，让卡片浮在模糊背景上而不是贴边
+    /// 照片卡左右留出的空隙
     private static let photoHorizontalInset: CGFloat = 12
     private static let albumChipWidth: CGFloat = 132
     private static let albumChipSpacing: CGFloat = 10
@@ -4278,14 +4471,6 @@ private struct FullScreenSwipeView: View {
     @AppStorage(OrganizeControlsPreference.swipeActionKey)
     private var swipeActionRaw = OrganizeControlsPreference.defaultSwipeActionRaw
 
-    /// 双指缩放保留的倍率，换照片时会回到 1 倍。
-    @State private var settledZoomScale: CGFloat = 1
-    @GestureState private var gestureZoomScale: CGFloat = 1
-    @State private var isPinching = false
-    /// 放大后图片的已确认平移量；1 倍时始终归零。
-    @State private var settledPanOffset: CGSize = .zero
-    @State private var panGestureStart: CGSize = .zero
-    @State private var isPanningZoomedPhoto = false
     /// 手指还没松开的相簿挑选现场；为 nil 表示不在挑选状态
     @State private var albumPick: AlbumPickSession?
     /// 连发的方向（-1 / 0 / 1）、速度（每秒几个相簿）与不足一格的累计量
@@ -4293,7 +4478,13 @@ private struct FullScreenSwipeView: View {
     @State private var albumScrollRate: CGFloat = 0
     @State private var albumScrollProgress: CGFloat = 0
     @State private var albumScrollTimer: Timer?
+    @State private var photoInfo = OrganizePhotoInfoPresentation()
+    @State private var photoForPreview: PhotoItem?
+    /// 当前这张的原片是否只在 iCloud：照片在信息胶囊里标一朵云，视频的控制条改成「点击下载播放」
+    @State private var isCurrentMediaInCloud = false
     @StateObject private var videoPlayback = VideoPlaybackModel()
+    /// 视频和实况共用的静音偏好，默认静音并记住上次选择
+    @AppStorage("minus.organize.videoMuted") private var isVideoMuted = true
     @StateObject private var motionPlayback = MotionPhotoPlaybackModel()
     @GestureState private var isHoldingMotion = false
     @Environment(\.scenePhase) private var scenePhase
@@ -4348,7 +4539,7 @@ private struct FullScreenSwipeView: View {
 
     /// 主方向绑了松手即生效的动作才给反馈；方向留空、相簿方向、没得撤的撤回都不染色不盖章
     private func dragFeedback(threshold: CGFloat) -> SwipeDragFeedback? {
-        guard threshold > 0, !isZoomed, albumPick == nil, let direction = draggingDirection else { return nil }
+        guard threshold > 0, albumPick == nil, let direction = draggingDirection else { return nil }
 
         let action = controls.action(for: direction)
         switch action {
@@ -4380,38 +4571,25 @@ private struct FullScreenSwipeView: View {
         return matched == action ? feedback.progress : 0
     }
 
-    private var zoomScale: CGFloat {
-        min(max(settledZoomScale * gestureZoomScale, 1), 5)
-    }
-
-    private var isZoomed: Bool {
-        zoomScale > 1.01
-    }
-
     var body: some View {
         GeometryReader { proxy in
             let threshold = min(max(proxy.size.width * 0.22, 70), 120)
             let feedback = dragFeedback(threshold: threshold)
 
-            ZStack {
-                backdrop(threshold: threshold)
-                    .ignoresSafeArea()
-
-                // 竖排三段：信息贴着顶、操作栏贴着底，图片只占中间剩下的空间，三者互不遮挡
-                VStack(spacing: 10) {
-                    if let currentPhoto {
-                        topBar(currentPhoto)
-                            // 图片层声明了 zIndex，同层级里没声明的会被排到最底下，所以这两栏也要显式抬高
-                            .zIndex(9)
-                    }
-
-                    photoStack(threshold: threshold, feedback: feedback)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .zIndex(0)
-
-                    actionBar(feedback: feedback)
+            // 竖排三段：信息贴着顶、操作栏贴着底，图片只占中间剩下的空间，三者互不遮挡
+            VStack(spacing: 10) {
+                if let currentPhoto {
+                    topBar(currentPhoto)
+                        // 图片层声明了 zIndex，同层级里没声明的会被排到最底下，所以这两栏也要显式抬高
                         .zIndex(9)
                 }
+
+                photoStack(threshold: threshold, feedback: feedback)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .zIndex(0)
+
+                actionBar(feedback: feedback)
+                    .zIndex(9)
             }
             // 刚越过阈值的那一下轻震，提示现在松手就会生效；点按钮触发的飞出不重复震
             .onChange(of: feedback?.armedDirection) { direction in
@@ -4419,19 +4597,41 @@ private struct FullScreenSwipeView: View {
                 UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.55)
             }
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Color.tidyBackground.ignoresSafeArea())
+        .fullScreenCover(item: $photoForPreview) { photo in
+            OrganizeMediaPreview(photo: photo)
+        }
+        .sheet(item: $photoInfo.presented) { info in
+            OrganizePhotoInfoSheet(info: info)
+        }
+        .task(id: scenePhase == .active ? currentPhoto?.id : nil) {
+            guard scenePhase == .active, let photo = currentPhoto,
+                  photoInfo.prepared?.id != photo.id else { return }
+            let info = await OrganizePhotoInfo.prepare(photo)
+            guard !Task.isCancelled else { return }
+            photoInfo.finish(info)
+        }
+        // 换张时查一下原片在不在本机；查询前先当作本机，避免本地内容闪一下 iCloud 标记。
+        .task(id: currentPhoto?.id) {
+            isCurrentMediaInCloud = false
+            guard let photo = currentPhoto, let identifier = photo.assetIdentifier else { return }
+            let inCloud = await AssetStorage.isCurrentMediaInCloud(forAssetIdentifier: identifier)
+            guard !Task.isCancelled else { return }
+            isCurrentMediaInCloud = inCloud
+        }
         // 最后一张处理完就自动退出全屏
         .onChange(of: photos.isEmpty) { isEmpty in
             if isEmpty, closesWhenEmpty, !isLoadingPhotos { onClose() }
         }
-        .onChange(of: currentPhoto?.id) { _ in
-            videoPlayback.stop()
+        .onChange(of: currentPhoto?.id) { identifier in
+            photoInfo.reset(for: identifier)
             motionPlayback.reset()
-            resetZoom(animated: false)
+            videoPlayback.stop()
+            cancelAlbumPick()
+            withTransaction(Transaction(animation: nil)) { dragOffset = .zero }
         }
         .onChange(of: isHoldingMotion) { holding in
-            if holding, let photo = currentPhoto, !isAnimatingOut, !isPinching,
-               abs(dragOffset.width) < 10, abs(dragOffset.height) < 10 {
+            if holding, let photo = currentPhoto, !isAnimatingOut, photoForPreview == nil, dragDistance < 10 {
                 motionPlayback.beginPress(photo)
             } else {
                 motionPlayback.endPress()
@@ -4439,59 +4639,31 @@ private struct FullScreenSwipeView: View {
         }
         .onChange(of: isAnimatingOut) { animating in
             if animating {
-                videoPlayback.pause()
+                photoInfo.cancelRequest()
                 motionPlayback.reset()
+                videoPlayback.pause()
             }
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
-                videoPlayback.pause()
                 motionPlayback.reset()
+                videoPlayback.pause()
             }
+        }
+        // 打开拍摄信息或全屏预览时先停下，别在背后继续出声
+        .onChange(of: photoInfo.presented != nil || photoForPreview != nil) { covered in
+            if covered { videoPlayback.pause() }
         }
         .onDisappear {
-            videoPlayback.stop()
             motionPlayback.reset()
+            videoPlayback.stop()
             stopAlbumScroll()
         }
-    }
-
-    /// 模糊背景同样预载两张：朝带走当前张的方向拖时，下一张的背景跟着照片一起淡入
-    private func backdrop(threshold: CGFloat) -> some View {
-        ZStack {
-            Color.black
-
-            ForEach(Array(photos.prefix(2).enumerated()).reversed(), id: \.element.id) { offset, photo in
-                AmbientBackdrop(photo: photo)
-                    .opacity(offset == 0 ? 1 : nextPhotoOpacity(threshold: threshold))
-            }
-
-            // 上下两端压得更暗，保证顶部文字和底部操作栏在亮照片上也读得清
-            LinearGradient(
-                stops: [
-                    .init(color: .black.opacity(0.66), location: 0),
-                    .init(color: .black.opacity(0.4), location: 0.3),
-                    .init(color: .black.opacity(0.46), location: 0.7),
-                    .init(color: .black.opacity(0.84), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        // 撤回时插回来的那张没有经过拖动淡入，这里补一段淡入淡出
-        .animation(.easeInOut(duration: 0.35), value: photos.first?.id)
-        .allowsHitTesting(false)
     }
 
     /// 图片与判定印章共用中间这块区域
     private func photoStack(threshold: CGFloat, feedback: SwipeDragFeedback?) -> some View {
         GeometryReader { proxy in
-            // 照片卡左右各留一道缝，缩放平移的边界也要按收窄后的尺寸算
-            let mediaViewport = CGSize(
-                width: max(proxy.size.width - Self.photoHorizontalInset * 2, 1),
-                height: proxy.size.height
-            )
-
             ZStack {
                 if currentPhoto == nil {
                     VStack(spacing: 16) {
@@ -4508,27 +4680,20 @@ private struct FullScreenSwipeView: View {
 
                 // 按 id 保持各自身份，滑走当前张时下一张已经带着图留在视图树里，不会闪黑屏
                 ForEach(Array(photos.prefix(2).enumerated()).reversed(), id: \.element.id) { offset, photo in
-                    let panOffset = clampedPanOffset(
-                        settledPanOffset,
-                        viewportSize: mediaViewport,
-                        photo: photo,
-                        scale: zoomScale
-                    )
-
                     ZStack {
                         FullScreenArtwork(photo: photo)
-                        if offset == 0, videoPlayback.activePhotoID == photo.id {
-                            InlineVideoContent(playback: videoPlayback)
-                        }
                         if offset == 0, motionPlayback.activePhotoID == photo.id, motionPlayback.isHolding {
-                            MotionPhotoContent(playback: motionPlayback)
+                            MotionPhotoContent(playback: motionPlayback, isMuted: isVideoMuted)
+                        }
+                        if offset == 0, photo.isVideo, videoPlayback.activePhotoID == photo.id,
+                           videoPlayback.isReady, videoPlayback.player != nil, videoPlayback.errorMessage == nil {
+                            InlineVideoContent(playback: videoPlayback)
                         }
                         if offset == 0, let feedback {
                             decisionWash(feedback)
                         }
                     }
-                        // 先按真实比例收成媒体自己的大小再切圆角，圆角才贴着画面边缘而不是整屏；
-                        // 视频和动态照片的播放层带黑底，收进同一个盒子里才会被一起裁圆
+                        // 先按真实比例收成媒体自己的大小再切圆角，让圆角贴着画面边缘。
                         .mediaAspect(photo.displayAspectRatio)
                         .clipShape(RoundedRectangle(cornerRadius: Self.photoCornerRadius, style: .continuous))
                         .overlay {
@@ -4540,39 +4705,27 @@ private struct FullScreenSwipeView: View {
                         // 圆角只收窄画面，手势区域仍然是整块中间区域
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .contentShape(Rectangle())
-                        .scaleEffect(offset == 0 ? zoomScale : 1)
                         // 静止时藏住下一张，避免两张长宽比不同的图边缘互相露出；
                         // 只有朝着会把当前这张带走的方向拖，下一张才跟着淡入
                         .opacity(offset == 0 ? 1 : nextPhotoOpacity(threshold: threshold))
-                        .offset(
-                            x: offset == 0 ? dragOffset.width + panOffset.width : 0,
-                            y: offset == 0 ? dragOffset.height + panOffset.height : 0
-                        )
-                        .rotationEffect(.degrees(offset == 0 && !isZoomed ? Double(dragOffset.width / 28) : 0))
+                        .offset(offset == 0 ? dragOffset : .zero)
+                        .rotationEffect(.degrees(offset == 0 ? Double(dragOffset.width / 28) : 0))
                         .allowsHitTesting(offset == 0)
-                        .gesture(offset == 0 ? organizingGesture(threshold: threshold, viewportSize: mediaViewport, photo: photo) : nil)
-                        .simultaneousGesture(offset == 0 ? zoomGesture(viewportSize: mediaViewport, photo: photo) : nil)
-                        .onTapGesture(count: photo.isVideo ? 1 : 2) {
-                            guard offset == 0, !isAnimatingOut else { return }
-                            if photo.isVideo {
-                                playOrPauseVideo(photo)
-                            } else if isZoomed {
-                                resetZoom(animated: true)
-                            } else {
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                                    settledZoomScale = 2
-                                }
-                            }
-                        }
+                        .gesture(offset == 0 ? organizingGesture(threshold: threshold, photo: photo) : nil)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(offset == 0 ? L10n.text("全屏预览") : "")
+                        .accessibilityValue(offset == 0 && photo.isVideo ? photo.durationText : "")
+                        .accessibilityAddTraits(offset == 0 ? .isButton : [])
+                        .accessibilityAction { openPreview(photo) }
+                        .accessibilityHidden(offset != 0)
                         .zIndex(Double(2 - offset))
                 }
 
-                // 反馈本身已排除缩放和挑相簿的情况，挑相簿时不会冒出删除/保留的印章
+                // 挑相簿时不显示删除或保留的印章。
                 if currentPhoto != nil, let feedback {
                     // 印章盖在图片上方，必须放弃点击否则会吞掉中间的拖动
                     decisionStamp(feedback)
-                        // 和当前照片走同一套位移与旋转，印章始终落在被拖动的照片中心而不是屏幕中心；
-                        // 印章只在未缩放时出现，平移量恒为零，这里只跟拖动位移
+                        // 和当前照片走同一套位移与旋转，印章始终落在被拖动的照片中心。
                         .offset(dragOffset)
                         .rotationEffect(.degrees(Double(dragOffset.width / 28)))
                         .allowsHitTesting(false)
@@ -4594,77 +4747,166 @@ private struct FullScreenSwipeView: View {
                     .zIndex(10)
                 }
 
-                if let photo = currentPhoto, photo.motionKind != .none,
-                   !isAnimatingOut, dragDistance < 8 {
-                    VStack {
-                        HStack {
-                            Label(motionPlayback.isHolding ? L10n.text("松手停止") : L10n.format("%@ · 长按播放", photo.motionKind.title),
-                                  systemImage: photo.motionKind == .livePhoto ? "livephoto" : "photo.stack")
-                                .font(.system(size: 12, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 7)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .overlay(Capsule().strokeBorder(.white.opacity(0.1), lineWidth: 1))
-                            Spacer(minLength: 0)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    // 照片卡左右缩进了，角标跟着往里收，才落在卡片里面
-                    .padding(.vertical, 14)
-                    .padding(.horizontal, 14 + Self.photoHorizontalInset)
-                    .allowsHitTesting(false)
-                    .zIndex(9)
-                }
+                // 卡片上的浮层：左上信息胶囊（时间 · iCloud · ⓘ），右上实况按钮，视频底部控制条。
+                // 与媒体同比例同留边，跟着卡片一起位移旋转；一拖动就淡出，把画面让给判定反馈
+                if let photo = currentPhoto {
+                    let chromeOpacity = isAnimatingOut ? 0 : max(0, 1 - Double(dragDistance / 36))
 
-                if let photo = currentPhoto, photo.isVideo, videoPlayback.activePhotoID != photo.id, !isZoomed,
-                   !isAnimatingOut, dragDistance < 8 {
-                    // 大号圆形播放键 + 下方时长，比一整条文字胶囊更像播放器
-                    Button {
-                        playOrPauseVideo(photo)
-                    } label: {
-                        VStack(spacing: 10) {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 28, weight: .bold))
-                                .foregroundStyle(.white)
-                                // play 图形视觉重心偏左，往右挪一点才显得居中
-                                .offset(x: 3)
-                                .frame(width: 76, height: 76)
-                                .background(.ultraThinMaterial, in: Circle())
-                                .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 1))
-                            Text(photo.durationText)
-                                .font(.system(size: 13, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(.black.opacity(0.4), in: Capsule())
+                    Color.clear
+                        .mediaAspect(photo.displayAspectRatio)
+                        .allowsHitTesting(false)
+                        .overlay(alignment: .topLeading) {
+                            photoInfoChip(for: photo)
+                                .padding(10)
                         }
-                        .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
-                    }
-                    .buttonStyle(SwipePressStyle())
-                    .accessibilityLabel(L10n.format("播放视频 · %@", photo.durationText))
-                    .zIndex(9)
-                }
-
-                if let photo = currentPhoto, photo.isVideo, videoPlayback.activePhotoID == photo.id,
-                   videoPlayback.player != nil, videoPlayback.errorMessage == nil,
-                   !isAnimatingOut, dragDistance < 8 {
-                    VStack {
-                        Spacer(minLength: 0)
-                        InlineVideoControls(playback: videoPlayback)
-                            .id(photo.id)
-                            .padding(.horizontal, 16 + Self.photoHorizontalInset)
-                            .padding(.bottom, 12)
-                    }
-                    .zIndex(9)
+                        .overlay(alignment: .topTrailing) {
+                            if photo.motionKind != .none {
+                                motionButton(for: photo)
+                                    .padding(10)
+                            }
+                        }
+                        .overlay(alignment: .bottom) {
+                            if photo.isVideo {
+                                OrganizeVideoBar(
+                                    playback: videoPlayback,
+                                    photoID: photo.id,
+                                    fallbackDuration: photo.duration,
+                                    isInCloud: isCurrentMediaInCloud,
+                                    isMuted: isVideoMuted,
+                                    onTogglePlayback: { playOrPauseVideo(photo) },
+                                    onToggleMute: toggleMute
+                                )
+                                .id(photo.id)
+                                .frame(maxWidth: 460)
+                                .padding(10)
+                            }
+                        }
+                        .padding(.horizontal, Self.photoHorizontalInset)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .offset(dragOffset)
+                        .rotationEffect(.degrees(Double(dragOffset.width / 28)))
+                        .opacity(chromeOpacity)
+                        .allowsHitTesting(chromeOpacity > 0.9)
+                        // 每张照片一套新浮层：换张时位移是瞬间归零的，不能让旧浮层从屏幕外插值飞回来；
+                        // 新浮层只做淡入，动画挂在转场上，不影响位移
+                        .id(photo.id)
+                        .transition(.opacity.animation(.easeOut(duration: 0.2)))
+                        .zIndex(9)
                 }
             }
         }
-        // 放大后仅在中间的照片区域里显示，不覆盖顶部信息和底部按钮；
-        // 平时把裁切框放得极大，卡片阴影和拖出屏幕的过程都不会被一刀切断。
-        // 用同一种形状改内缩量而不是条件加 .clipped()，避免切换时子视图被重建、图片重新加载。
-        .clipShape(Rectangle().inset(by: isZoomed ? 0 : -2000))
+    }
+
+    private func playOrPauseVideo(_ photo: PhotoItem) {
+        guard photo.id == currentPhoto?.id, !isAnimatingOut, photoInfo.presented == nil,
+              photoForPreview == nil, scenePhase == .active else { return }
+        motionPlayback.reset()
+        if videoPlayback.activePhotoID != photo.id || videoPlayback.errorMessage != nil {
+            videoPlayback.load(photo, muted: isVideoMuted)
+        } else {
+            videoPlayback.togglePlayback()
+        }
+    }
+
+    /// 视频和实况共用一个喇叭开关，改完当前视频立刻生效，后面的也照此播放
+    private func toggleMute() {
+        isVideoMuted.toggle()
+        videoPlayback.setMuted(isVideoMuted)
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    private func openPreview(_ photo: PhotoItem) {
+        guard photo.id == currentPhoto?.id, photoInfo.presented == nil, photoForPreview == nil,
+              !isAnimatingOut, dragDistance < 8 else { return }
+        photoInfo.cancelRequest()
+        motionPlayback.reset()
+        videoPlayback.pause()
+        photoForPreview = photo
+    }
+
+    /// 左上角信息胶囊：拍摄时间 + ⓘ，原片在 iCloud 的照片前面多一朵云。整颗都能点，打开拍摄信息。
+    /// 视频的 iCloud 状态由底部控制条说明，这里不重复
+    private func photoInfoChip(for photo: PhotoItem) -> some View {
+        let isWaiting = photoInfo.requestedPhotoID == photo.id
+        let showsCloud = isCurrentMediaInCloud && !photo.isVideo
+
+        return Button {
+            photoInfo.request(for: photo.id)
+        } label: {
+            HStack(spacing: 6) {
+                if showsCloud {
+                    Image(systemName: "icloud")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                Text(photo.title)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Group {
+                    if isWaiting {
+                        ProgressView().controlSize(.mini).tint(.white)
+                    } else {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .symbolRenderingMode(.hierarchical)
+                    }
+                }
+                .frame(width: 16, height: 16)
+            }
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white)
+            .padding(.leading, showsCloud ? 9 : 11)
+            .padding(.trailing, 7)
+            .frame(height: 32)
+            .modifier(OrganizeChromeBackground())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(SwipePressStyle())
+        .accessibilityLabel(L10n.format("%@，拍摄信息", photo.title))
+        .accessibilityValue(
+            isWaiting ? L10n.text("正在准备拍摄信息…") : (showsCloud ? "iCloud" : "")
+        )
+    }
+
+    /// 右上角实况 / 动图按钮：点一下播放（实况放完自己停，动图循环到再点），长按照片也照样能播。
+    /// 播放中高亮成主题色，加载 iCloud 原片时转圈
+    private func motionButton(for photo: PhotoItem) -> some View {
+        let isPlaying = motionPlayback.activePhotoID == photo.id && motionPlayback.isHolding
+        let isLoading = isPlaying && motionPlayback.livePhoto == nil && motionPlayback.animatedSource == nil
+            && motionPlayback.errorMessage == nil
+
+        return Button {
+            guard !isAnimatingOut, dragDistance < 8 else { return }
+            videoPlayback.pause()
+            motionPlayback.togglePlayback(photo)
+        } label: {
+            HStack(spacing: 5) {
+                Group {
+                    if isLoading {
+                        ProgressView().controlSize(.mini).tint(isPlaying ? Color.tidyOnAccent : .white)
+                    } else {
+                        Image(systemName: photo.motionKind == .livePhoto ? "livephoto" : "photo.stack")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                }
+                .frame(width: 16, height: 16)
+                // 按钮上用短名，完整名称留给读屏
+                Text(isPlaying ? L10n.text("停止") : L10n.text(photo.motionKind == .livePhoto ? "实况" : "动图"))
+                    .lineLimit(1)
+            }
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundStyle(isPlaying ? Color.tidyOnAccent : .white)
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .modifier(OrganizeChromeBackground(fill: isPlaying ? Color.tidyAccent : nil))
+            .contentShape(Capsule())
+            .animation(.easeInOut(duration: 0.18), value: isPlaying)
+        }
+        .buttonStyle(SwipePressStyle())
+        .accessibilityLabel(
+            isPlaying ? L10n.text("停止") : L10n.format("播放%@", photo.motionKind.title)
+        )
+        .accessibilityHint(L10n.text("也可以长按照片播放"))
     }
 
     /// 拖动时照片从被拖向的那条边染上判定色，描边同步加深，越接近阈值越浓
@@ -4683,53 +4925,46 @@ private struct FullScreenSwipeView: View {
         .allowsHitTesting(false)
     }
 
-    private func playOrPauseVideo(_ photo: PhotoItem) {
-        guard !isAnimatingOut else { return }
-        if videoPlayback.activePhotoID != photo.id || videoPlayback.errorMessage != nil {
-            videoPlayback.load(photo)
-        } else {
-            videoPlayback.togglePlayback()
-        }
-    }
-
-    /// 顶部两层：第一行左边返回、紧跟日期时间分辨率，右边体积；第二行是细进度条
+    /// 顶栏一行：左返回、右分享，进度夹在中间。拍摄时间和详细信息挪到照片左上角的「时间 ⓘ」胶囊里
     private func topBar(_ photo: PhotoItem) -> some View {
-        VStack(spacing: 12) {
-            HStack(alignment: .center, spacing: 12) {
-                Button(action: onClose) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .overlay(Circle().strokeBorder(.white.opacity(0.1), lineWidth: 1))
-                        // 圆圈只有 40，点击区域补到 44 才符合系统最小可点尺寸
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(SwipePressStyle())
-                .accessibilityLabel("返回")
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(photo.title)
-                        .font(.system(size: 17, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text("\(photo.detail) · \(photo.resolutionText)")
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.62))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-
-                Spacer(minLength: 8)
-
-                PhotoStorageChip(photo: photo)
+        HStack(alignment: .center, spacing: 12) {
+            Button(action: onClose) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.1), lineWidth: 1))
+                    // 圆圈只有 40，点击区域补到 44 才符合系统最小可点尺寸
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
             }
+            .buttonStyle(SwipePressStyle())
+            .accessibilityLabel("返回")
 
-            if let progress {
-                progressStrip(progress)
-                    .padding(.horizontal, 4)
+            Group {
+                if let progress {
+                    progressStrip(progress)
+                } else {
+                    Color.clear.frame(height: 1)
+                }
+            }
+            .frame(maxWidth: .infinity)
+
+            if let onShareFailure {
+                OrganizeShareButton(
+                    photo: photo,
+                    isAnimatingOut: isAnimatingOut,
+                    onPresent: {
+                        motionPlayback.reset()
+                        videoPlayback.pause()
+                    },
+                    onFailure: onShareFailure
+                )
+                .id(photo.id)
+            } else {
+                // 没有分享键时占住同样的宽度，进度仍然落在正中间
+                Color.clear.frame(width: 44, height: 44)
             }
         }
         .padding(.horizontal, 14)
@@ -4737,11 +4972,31 @@ private struct FullScreenSwipeView: View {
         .padding(.top, 2)
     }
 
-    /// 细进度条 + 右侧数字。文字优先保证完整，长文案时让进度条去缩
+    /// 上面一行进度文字（带可选的小标签），下面一根细进度条，宽度撑满返回和分享之间
     private func progressStrip(_ progress: SwipeProgress) -> some View {
         let fraction = min(max(progress.fraction, 0), 1)
 
-        return HStack(spacing: 10) {
+        return VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Text(progress.text)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.82))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+
+                if let badge = progress.badge {
+                    Text(badge)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color.tidyDanger)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Color.tidyDanger.opacity(0.18), in: Capsule())
+                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                }
+            }
+
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
                     Capsule()
@@ -4752,31 +5007,11 @@ private struct FullScreenSwipeView: View {
                         .frame(width: max(proxy.size.width * fraction, 4))
                 }
             }
-            .frame(minWidth: 40)
             .frame(height: 4)
             .animation(.spring(response: 0.45, dampingFraction: 0.85), value: fraction)
-
-            Text(progress.text)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white.opacity(0.78))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .layoutPriority(1)
-
-            if let badge = progress.badge {
-                Text(badge)
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .foregroundStyle(Color.tidyDanger)
-                    .lineLimit(1)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.tidyDanger.opacity(0.18), in: Capsule())
-                    .layoutPriority(1)
-                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
-            }
         }
         .animation(.easeInOut(duration: 0.2), value: progress.badge)
+        .accessibilityElement(children: .combine)
     }
 
     /// 圆形徽章印章：没到阈值时是描边空心、跟着位移渐显放大，越过阈值变成实心并弹一下，表示松手就生效。
@@ -4943,9 +5178,10 @@ private struct FullScreenSwipeView: View {
         }
     }
 
-    private func organizingGesture(threshold: CGFloat, viewportSize: CGSize, photo: PhotoItem) -> AnyGesture<Void> {
-        let swipe = dragGesture(threshold: threshold, viewportSize: viewportSize, photo: photo)
-        guard photo.motionKind != .none else { return AnyGesture(swipe.map { _ in () }) }
+    private func organizingGesture(threshold: CGFloat, photo: PhotoItem) -> AnyGesture<Void> {
+        let swipeOrTap = dragGesture(threshold: threshold)
+            .exclusively(before: TapGesture().onEnded { openPreview(photo) })
+        guard photo.motionKind != .none else { return AnyGesture(swipeOrTap.map { _ in () }) }
 
         // 长按成功后由零距离拖动维持到松手；普通滑动超过 10pt 时长按失败，交回原来的整理手势。
         // 用互斥手势避免“先长按播放，再移动松手”意外触发删除。
@@ -4954,33 +5190,13 @@ private struct FullScreenSwipeView: View {
             .updating($isHoldingMotion) { value, state, _ in
                 if case .second(true, _) = value { state = true }
             }
-        return AnyGesture(hold.exclusively(before: swipe).map { _ in () })
+        return AnyGesture(hold.exclusively(before: swipeOrTap).map { _ in () })
     }
 
-    private func dragGesture(threshold: CGFloat, viewportSize: CGSize, photo: PhotoItem) -> some Gesture {
+    private func dragGesture(threshold: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { value in
-                guard !isAnimatingOut, !isPinching else { return }
-
-                if isZoomed {
-                    if !isPanningZoomedPhoto {
-                        isPanningZoomedPhoto = true
-                        panGestureStart = settledPanOffset
-                        dragOffset = .zero
-                    }
-                    let proposedOffset = CGSize(
-                        width: panGestureStart.width + value.translation.width,
-                        height: panGestureStart.height + value.translation.height
-                    )
-                    settledPanOffset = clampedPanOffset(
-                        proposedOffset,
-                        viewportSize: viewportSize,
-                        photo: photo,
-                        scale: zoomScale
-                    )
-                    return
-                }
-
+                guard !isAnimatingOut, photoForPreview == nil else { return }
                 updateAlbumPick(translation: value.translation, threshold: threshold)
 
                 // 挑相簿时卡片照样完全跟手，四个方向都能拖出屏幕；
@@ -4988,16 +5204,7 @@ private struct FullScreenSwipeView: View {
                 dragOffset = value.translation
             }
             .onEnded { value in
-                guard !isAnimatingOut else { return }
-
-                if isPinching {
-                    isPanningZoomedPhoto = false
-                    cancelAlbumPick()
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                        dragOffset = .zero
-                    }
-                    return
-                }
+                guard !isAnimatingOut, photoForPreview == nil else { return }
 
                 // 挑相簿时松手就加入，照片留在队列里继续做删留决定
                 if let album = pickedAlbum {
@@ -5007,23 +5214,6 @@ private struct FullScreenSwipeView: View {
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
                         dragOffset = .zero
                     }
-                    return
-                }
-
-                if isPanningZoomedPhoto || isZoomed {
-                    let proposedOffset = CGSize(
-                        width: panGestureStart.width + value.translation.width,
-                        height: panGestureStart.height + value.translation.height
-                    )
-                    settledPanOffset = clampedPanOffset(
-                        proposedOffset,
-                        viewportSize: viewportSize,
-                        photo: photo,
-                        scale: zoomScale
-                    )
-                    panGestureStart = settledPanOffset
-                    isPanningZoomedPhoto = false
-                    dragOffset = .zero
                     return
                 }
 
@@ -5188,94 +5378,6 @@ private struct FullScreenSwipeView: View {
         stopAlbumScroll()
         albumPick = nil
     }
-
-    /// 捕获双指捏合；缩放期间强制收回可能已产生的单指位移，避免误触决策。
-    private func zoomGesture(viewportSize: CGSize, photo: PhotoItem) -> some Gesture {
-        MagnificationGesture(minimumScaleDelta: 0.01)
-            .updating($gestureZoomScale) { value, state, _ in
-                state = value
-            }
-            .onChanged { _ in
-                if !isPinching {
-                    isPinching = true
-                    motionPlayback.endPress()
-                    cancelAlbumPick()
-                    dragOffset = .zero
-                }
-            }
-            .onEnded { value in
-                let newScale = min(max(settledZoomScale * value, 1), 5)
-                settledZoomScale = newScale
-                settledPanOffset = clampedPanOffset(
-                    settledPanOffset,
-                    viewportSize: viewportSize,
-                    photo: photo,
-                    scale: newScale
-                )
-                panGestureStart = settledPanOffset
-                isPinching = false
-                UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.45)
-            }
-    }
-
-    /// 按照照片 aspectFit 后的真实尺寸限制平移，避免拖过头露出黑边。
-    private func clampedPanOffset(
-        _ proposedOffset: CGSize,
-        viewportSize: CGSize,
-        photo: PhotoItem,
-        scale: CGFloat
-    ) -> CGSize {
-        guard scale > 1.01,
-              viewportSize.width > 0,
-              viewportSize.height > 0,
-              photo.pixelWidth > 0,
-              photo.pixelHeight > 0 else { return .zero }
-
-        let imageAspectRatio = CGFloat(photo.pixelWidth) / CGFloat(photo.pixelHeight)
-        let viewportAspectRatio = viewportSize.width / viewportSize.height
-        let fittedSize: CGSize
-
-        if imageAspectRatio > viewportAspectRatio {
-            fittedSize = CGSize(
-                width: viewportSize.width,
-                height: viewportSize.width / imageAspectRatio
-            )
-        } else {
-            fittedSize = CGSize(
-                width: viewportSize.height * imageAspectRatio,
-                height: viewportSize.height
-            )
-        }
-
-        let horizontalLimit = max((fittedSize.width * scale - viewportSize.width) / 2, 0)
-        let verticalLimit = max((fittedSize.height * scale - viewportSize.height) / 2, 0)
-
-        return CGSize(
-            width: min(max(proposedOffset.width, -horizontalLimit), horizontalLimit),
-            height: min(max(proposedOffset.height, -verticalLimit), verticalLimit)
-        )
-    }
-
-    private func resetZoom(animated: Bool) {
-        let changes = {
-            settledZoomScale = 1
-            settledPanOffset = .zero
-            panGestureStart = .zero
-            isPanningZoomedPhoto = false
-            isPinching = false
-            stopAlbumScroll()
-            albumPick = nil
-            dragOffset = .zero
-        }
-
-        if animated {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.82), changes)
-        } else {
-            var transaction = Transaction()
-            transaction.animation = nil
-            withTransaction(transaction, changes)
-        }
-    }
 }
 
 /// 分组内的全屏整理：左右滑或按钮标记删除/保留，标记结果回到网格里继续用
@@ -5385,7 +5487,163 @@ private struct GroupReviewView: View {
     }
 }
 
-/// 全屏下按屏幕尺寸取图，完整显示不裁切
+private struct OrganizeMediaPreview: View {
+    let photo: PhotoItem
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("minus.organize.videoMuted") private var isVideoMuted = true
+    @StateObject private var playback = VideoPlaybackModel()
+
+    private var showsPlayer: Bool {
+        photo.isVideo && playback.player != nil && playback.errorMessage == nil
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if photo.isVideo, !showsPlayer {
+                FullScreenArtwork(photo: photo)
+                InlineVideoContent(playback: playback, onRetry: loadVideo)
+            } else {
+                ZoomableMediaPreview(aspectRatio: photo.displayAspectRatio) {
+                    if photo.isVideo {
+                        InlineVideoContent(playback: playback)
+                    } else {
+                        FullScreenArtwork(photo: photo, loadsZoomDetail: true)
+                    }
+                }
+                .ignoresSafeArea()
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.black.opacity(0.72), in: Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.18)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.text("关闭"))
+            .padding(16)
+        }
+        .overlay(alignment: .bottom) {
+            if showsPlayer {
+                InlineVideoControls(
+                    playback: playback,
+                    fallbackDuration: photo.duration,
+                    isMuted: isVideoMuted,
+                    onTogglePlayback: playback.togglePlayback,
+                    onToggleMute: {
+                        isVideoMuted.toggle()
+                        playback.setMuted(isVideoMuted)
+                    }
+                )
+                .frame(maxWidth: 560)
+                .padding(16)
+            }
+        }
+        .statusBarHidden(true)
+        .task(id: photo.id) {
+            if photo.isVideo { loadVideo() }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { playback.pause() }
+        }
+        .onDisappear { playback.stop() }
+    }
+
+    private func loadVideo() {
+        playback.load(photo, muted: isVideoMuted)
+    }
+}
+
+/// 预览自己的缩放和拖动状态随全屏页面销毁。
+private struct ZoomableMediaPreview<Content: View>: View {
+    let aspectRatio: CGFloat?
+    @ViewBuilder var content: Content
+
+    @State private var scale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @GestureState private var pinchScale: CGFloat = 1
+    @GestureState private var dragTranslation: CGSize = .zero
+
+    var body: some View {
+        GeometryReader { proxy in
+            let viewport = proxy.size
+            let mediaSize = fittedSize(in: viewport)
+            let zoom = clampedScale(scale * pinchScale)
+            let pan = clampedOffset(translated(by: dragTranslation), at: zoom, mediaSize: mediaSize, viewport: viewport)
+
+            ZStack {
+                Color.clear
+                content
+                    .frame(width: mediaSize.width, height: mediaSize.height)
+                    .scaleEffect(zoom)
+                    .offset(pan)
+            }
+            .frame(width: viewport.width, height: viewport.height)
+            .clipped()
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                    setScale(scale > 1 ? 1 : 2, mediaSize: mediaSize, viewport: viewport)
+                }
+            }
+            .simultaneousGesture(
+                MagnificationGesture(minimumScaleDelta: 0.01)
+                    .updating($pinchScale) { value, state, _ in state = value }
+                    .onEnded { setScale(scale * $0, mediaSize: mediaSize, viewport: viewport) }
+            )
+            .simultaneousGesture(scale > 1 ? panGesture(mediaSize: mediaSize, viewport: viewport) : nil)
+            .accessibilityZoomAction { action in
+                let factor: CGFloat = action.direction == .zoomIn ? 2 : 0.5
+                setScale(scale * factor, mediaSize: mediaSize, viewport: viewport)
+            }
+        }
+    }
+
+    private func fittedSize(in viewport: CGSize) -> CGSize {
+        guard let aspectRatio else { return viewport }
+        let width = min(viewport.width, viewport.height * aspectRatio)
+        return CGSize(width: width, height: width / aspectRatio)
+    }
+
+    private func panGesture(mediaSize: CGSize, viewport: CGSize) -> some Gesture {
+        DragGesture()
+            .updating($dragTranslation) { value, state, _ in state = value.translation }
+            .onEnded { value in
+                offset = clampedOffset(translated(by: value.translation), at: scale, mediaSize: mediaSize, viewport: viewport)
+            }
+    }
+
+    private func setScale(_ newScale: CGFloat, mediaSize: CGSize, viewport: CGSize) {
+        scale = clampedScale(newScale)
+        offset = clampedOffset(offset, at: scale, mediaSize: mediaSize, viewport: viewport)
+    }
+
+    private func clampedScale(_ value: CGFloat) -> CGFloat {
+        min(max(value, 1), 5)
+    }
+
+    private func translated(by translation: CGSize) -> CGSize {
+        CGSize(width: offset.width + translation.width, height: offset.height + translation.height)
+    }
+
+    private func clampedOffset(_ offset: CGSize, at scale: CGFloat, mediaSize: CGSize, viewport: CGSize) -> CGSize {
+        let horizontalLimit = max((mediaSize.width * scale - viewport.width) / 2, 0)
+        let verticalLimit = max((mediaSize.height * scale - viewport.height) / 2, 0)
+        return CGSize(
+            width: min(max(offset.width, -horizontalLimit), horizontalLimit),
+            height: min(max(offset.height, -verticalLimit), verticalLimit)
+        )
+    }
+}
+
 private extension View {
     /// 按给定比例收成 aspectFit 后的大小；比例未知就保持铺满，不去猜内容的固有尺寸
     @ViewBuilder
@@ -5400,13 +5658,14 @@ private extension View {
 
 private struct FullScreenArtwork: View {
     let photo: PhotoItem
+    var loadsZoomDetail = false
 
     @State private var loadedImage: UIImage?
     @State private var imageRequestID: PHImageRequestID?
 
     var body: some View {
         Group {
-            if let image = photo.image ?? loadedImage {
+            if let image = loadedImage ?? photo.image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
@@ -5429,25 +5688,27 @@ private struct FullScreenArtwork: View {
         cancelRequest()
         loadedImage = nil
 
-        guard photo.image == nil,
+        guard (photo.image == nil || loadsZoomDetail),
               let identifier = photo.assetIdentifier else { return }
 
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
         guard let asset = assets.firstObject else { return }
 
         let options = PHImageRequestOptions()
-        // 先给模糊图再补清晰图，避免全屏切换时长时间白屏
+        // 预览先显示缩略图，再取适合放大查看的版本。
         options.deliveryMode = .opportunistic
-        options.resizeMode = .fast
+        options.resizeMode = loadsZoomDetail ? .exact : .fast
         options.isNetworkAccessAllowed = true
+        let maximumDimension: CGFloat = loadsZoomDetail ? 4_096 : 1_600
         imageRequestID = PHImageManager.default().requestImage(
             for: asset,
-            targetSize: CGSize(width: 1600, height: 1600),
+            targetSize: CGSize(width: maximumDimension, height: maximumDimension),
             contentMode: .aspectFit,
             options: options
         ) { image, info in
             guard let image,
-                  (info?[PHImageCancelledKey] as? Bool) != true else { return }
+                  (info?[PHImageCancelledKey] as? Bool) != true,
+                  photo.image == nil || (info?[PHImageResultIsDegradedKey] as? Bool) != true else { return }
             DispatchQueue.main.async {
                 loadedImage = image
             }
@@ -5896,430 +6157,8 @@ private struct PendingPhotoCell: View {
     }
 }
 
-private struct InsightsView: View {
-    @Binding var showSettings: Bool
-    let progressTotalCount: Int
-    let reviewedCount: Int
-    let pendingCount: Int
-    let deletedCount: Int
-    let totalReleasedBytes: Int64
-    let currentMonthAddedCount: Int
-    let monthlyReleases: [MonthlyRelease]
-
-    var body: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(spacing: 18) {
-                HStack {
-                    Text("整理战绩")
-                        .font(.system(size: 38, weight: .bold, design: .rounded))
-                    Spacer()
-                    Button { showSettings = true } label: {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(Color.tidyAccent)
-                            .frame(width: 50, height: 50)
-                            .background(Color.tidySurface, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                ProgressSummaryCard(
-                    totalCount: progressTotalCount,
-                    reviewedCount: reviewedCount,
-                    pendingCount: pendingCount
-                )
-                ReleaseCard(
-                    deletedCount: deletedCount,
-                    totalReleasedBytes: totalReleasedBytes,
-                    currentMonthAddedCount: currentMonthAddedCount,
-                    releases: monthlyReleases
-                )
-                AchievementCard(reviewedCount: reviewedCount)
-                PrivacyFootnote()
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
-            .padding(.bottom, 22)
-        }
-    }
-}
-
-private struct ProgressSummaryCard: View {
-    let totalCount: Int
-    let reviewedCount: Int
-    let pendingCount: Int
-
-    private var progress: Double {
-        guard totalCount > 0 else { return 0 }
-        return min(max(Double(reviewedCount) / Double(totalCount), 0), 1)
-    }
-
-    var body: some View {
-        HStack(spacing: 20) {
-            ProgressRing(progress: progress)
-                .frame(width: 126, height: 126)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("当前相册")
-                    .font(.system(size: 18, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.tidyMuted)
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(reviewedCount.formatted())
-                        .font(.system(size: 40, weight: .bold, design: .rounded))
-                    Text("/ \(totalCount.formatted())")
-                        .font(.system(size: 19, weight: .medium, design: .rounded))
-                        .foregroundStyle(Color.tidyMuted)
-                }
-                Label(L10n.format("待确认 %@", pendingCount.formatted()), systemImage: "trash.fill")
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .foregroundStyle(Color.tidyAccent)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.tidyAccent.opacity(0.12), in: Capsule())
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(22)
-        .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
-    }
-}
-
-private struct ReleaseCard: View {
-    let deletedCount: Int
-    let totalReleasedBytes: Int64
-    let currentMonthAddedCount: Int
-    let releases: [MonthlyRelease]
-
-    private var maximumReleaseBytes: Int64 {
-        max(releases.map(\.bytes).max() ?? 0, 1)
-    }
-
-    private var currentMonthCleanedCount: Int {
-        releases.last?.deletedCount ?? 0
-    }
-
-    private func barHeight(for bytes: Int64) -> CGFloat {
-        max(3, 86 * CGFloat(bytes) / CGFloat(maximumReleaseBytes))
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("累计清理")
-                        .font(.system(size: 18, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color.tidyMuted)
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(deletedCount.formatted())
-                            .font(.system(size: 58, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color.tidyAccent)
-                        Text("项")
-                            .font(.system(size: 23, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color.tidyMuted)
-                    }
-                    Text(L10n.format("累计释放 %@", ByteSizeText.full(totalReleasedBytes)))
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color.tidyMuted)
-                }
-                Spacer()
-                Image(systemName: "trophy.fill")
-                    .font(.system(size: 23, weight: .bold))
-                    .foregroundStyle(Color.tidyAccent)
-                    .frame(width: 60, height: 60)
-                    .background(Color.tidyAccent.opacity(0.12), in: Circle())
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("每月释放空间")
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.tidyMuted)
-
-                HStack(spacing: 12) {
-                    ForEach(ReleasedMediaKind.allCases) { kind in
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(kind.chartColor)
-                                .frame(width: 8, height: 8)
-                            Text(kind.chartTitle)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                }
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color.tidyMuted)
-
-                VStack(spacing: 7) {
-                    HStack(alignment: .bottom, spacing: 12) {
-                        ForEach(releases) { release in
-                            VStack(spacing: 6) {
-                                Text(ByteSizeText.compact(release.bytes))
-                                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                                    .foregroundStyle(Color.tidyMuted)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.6)
-                                ReleaseStackedBar(release: release)
-                                    .frame(height: barHeight(for: release.bytes))
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
-
-                    Rectangle()
-                        .fill(Color.tidyMuted.opacity(0.18))
-                        .frame(height: 1)
-
-                    HStack(spacing: 12) {
-                        ForEach(releases) { release in
-                            Text(release.label)
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                .foregroundStyle(Color.tidyAccent.opacity(0.72))
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                }
-            }
-
-            HStack(spacing: 0) {
-                StatItem(symbol: "trash.slash", value: currentMonthCleanedCount.formatted(), label: "本月已清理")
-                Divider().frame(height: 40)
-                StatItem(symbol: "calendar.badge.plus", value: currentMonthAddedCount.formatted(), label: "本月新增")
-            }
-        }
-        .padding(22)
-        .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
-    }
-}
-
-private struct ReleaseStackedBar: View {
-    let release: MonthlyRelease
-
-    private var visibleKinds: [ReleasedMediaKind] {
-        ReleasedMediaKind.allCases.filter { release.bytes(for: $0) > 0 }
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            if release.bytes > 0 {
-                VStack(spacing: 1) {
-                    // 体积大的类型占据更高的段；每月都使用同一套固定颜色。
-                    ForEach(visibleKinds) { kind in
-                        kind.chartColor
-                            .frame(
-                                height: max(
-                                    1,
-                                    (proxy.size.height - CGFloat(max(visibleKinds.count - 1, 0)))
-                                        * CGFloat(release.bytes(for: kind)) / CGFloat(release.bytes)
-                                )
-                            )
-                    }
-                }
-            } else {
-                Color.tidyHairline
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(release.accessibilityBreakdown)
-    }
-}
-
-private extension ReleasedMediaKind {
-    var chartTitle: String {
-        switch self {
-        case .photo: L10n.text("照片")
-        case .video: L10n.text("视频")
-        case .motion: L10n.text("动态")
-        case .other: L10n.text("其他")
-        }
-    }
-
-    var chartColor: Color {
-        switch self {
-        case .photo: .tidyKeep
-        case .video: .tidyCyan
-        case .motion: .tidyAmber
-        case .other: .tidyMuted
-        }
-    }
-}
-
-private extension MonthlyRelease {
-    var accessibilityBreakdown: String {
-        let details = ReleasedMediaKind.allCases.compactMap { kind -> String? in
-            let value = bytes(for: kind)
-            return value > 0 ? "\(kind.chartTitle) \(ByteSizeText.full(value))" : nil
-        }
-        let total = L10n.format("%@，总计 %@", label, ByteSizeText.full(bytes))
-        return total + (details.isEmpty ? "" : L10n.text("，") + details.joined(separator: L10n.text("，")))
-    }
-}
-
-/// 勋章的唯一定义来源，解锁门槛按已整理张数
-private struct Achievement: Identifiable {
-    let threshold: Int
-    let symbol: String
-    let title: String
-    let tint: Color
-
-    var id: Int { threshold }
-
-    static let all: [Achievement] = [
-        Achievement(threshold: 1, symbol: "drop.fill", title: "破冰", tint: .tidyAccent),
-        Achievement(threshold: 10, symbol: "sparkles", title: "小试身手", tint: .tidyCyan),
-        Achievement(threshold: 50, symbol: "leaf.fill", title: "渐入佳境", tint: .tidyKeep),
-        Achievement(threshold: 100, symbol: "rosette", title: "百张挑战", tint: .tidyDanger),
-        Achievement(threshold: 500, symbol: "flame.fill", title: "五百精选", tint: .tidyAmber),
-        Achievement(threshold: 1_000, symbol: "star.fill", title: "千张达人", tint: .tidyAccent),
-        Achievement(threshold: 2_000, symbol: "bolt.fill", title: "两千里", tint: .tidyCyan),
-        Achievement(threshold: 5_000, symbol: "shield.fill", title: "五千大关", tint: .tidyKeep),
-        Achievement(threshold: 10_000, symbol: "trophy.fill", title: "万张宗师", tint: .tidyDanger),
-        Achievement(threshold: 20_000, symbol: "mountain.2.fill", title: "两万征程", tint: .tidyAmber),
-        Achievement(threshold: 50_000, symbol: "seal.fill", title: "五万传奇", tint: .tidyAccent),
-        Achievement(threshold: 100_000, symbol: "crown.fill", title: "十万巅峰", tint: .tidyCyan)
-    ]
-}
-
-private struct AchievementCard: View {
-    let reviewedCount: Int
-
-    private var achievedCount: Int {
-        Achievement.all.filter { reviewedCount >= $0.threshold }.count
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("荣誉勋章")
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
-                Spacer()
-                Text("\(achievedCount) / \(Achievement.all.count)")
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Color.tidyMuted.opacity(0.10), in: Capsule())
-            }
-            .padding(.horizontal, 22)
-
-            // 横向滚动，左滑即可查看尚未解锁的挑战
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
-                    ForEach(Achievement.all) { achievement in
-                        AchievementTile(achievement: achievement, reviewedCount: reviewedCount)
-                    }
-                }
-                .padding(.horizontal, 22)
-            }
-        }
-        .padding(.vertical, 22)
-        .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
-    }
-}
-
-private struct AchievementTile: View {
-    let achievement: Achievement
-    let reviewedCount: Int
-
-    private var isUnlocked: Bool {
-        reviewedCount >= achievement.threshold
-    }
-
-    private var progress: Double {
-        min(Double(reviewedCount) / Double(achievement.threshold), 1)
-    }
-
-    private var subtitle: String {
-        isUnlocked
-            ? L10n.format("已整理 %@ 张", achievement.threshold.formatted())
-            : L10n.format("还差 %@ 张", (achievement.threshold - reviewedCount).formatted())
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Image(systemName: isUnlocked ? achievement.symbol : "lock.fill")
-                .font(.system(size: 24, weight: .bold))
-                .foregroundStyle(isUnlocked ? achievement.tint : Color.tidyMuted)
-                .frame(width: 58, height: 58)
-                .background((isUnlocked ? achievement.tint : Color.tidyMuted).opacity(0.13), in: Circle())
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(L10n.text(achievement.title))
-                    .font(.system(size: 19, weight: .bold, design: .rounded))
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.system(size: 13, weight: .medium, design: .rounded))
-                    .foregroundStyle(Color.tidyMuted)
-                    .lineLimit(1)
-            }
-
-            // 用真实进度展示离解锁还有多远
-            Capsule()
-                .fill(Color.tidyMuted.opacity(0.16))
-                .frame(height: 5)
-                .overlay(alignment: .leading) {
-                    GeometryReader { proxy in
-                        Capsule()
-                            .fill(isUnlocked ? achievement.tint : Color.tidyAccent)
-                            .frame(width: proxy.size.width * progress)
-                    }
-                }
-        }
-        .frame(width: 138, alignment: .leading)
-        .padding(16)
-        .background(Color.tidyBackground, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-    }
-}
-
-private struct StatItem: View {
-    let symbol: String
-    let value: String
-    let label: String
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(Color.tidyMuted)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(value)
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
-                // label 是纯 String，不会自动查表，必须显式走 L10n
-                Text(L10n.text(label))
-                    .font(.system(size: 13, weight: .medium, design: .rounded))
-                    .foregroundStyle(Color.tidyMuted)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct ProgressRing: View {
-    let progress: Double
-
-    private var percentageText: String {
-        "\(Int((min(max(progress, 0), 1) * 100).rounded()))%"
-    }
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.tidyMuted.opacity(0.13), lineWidth: 13)
-            Circle()
-                .trim(from: 0, to: progress)
-                .stroke(
-                    Color.tidyAccent,
-                    style: StrokeStyle(lineWidth: 13, lineCap: .round)
-                )
-                .rotationEffect(.degrees(-90))
-            Text(percentageText)
-                .font(.system(size: 22, weight: .bold, design: .rounded))
-        }
-    }
-}
-
-private struct PrivacyFootnote: View {
+/// 隐私说明，首页底部和统计页底部共用
+struct PrivacyFootnote: View {
     var body: some View {
         HStack(spacing: 9) {
             Image(systemName: "lock.fill")
@@ -6332,16 +6171,44 @@ private struct PrivacyFootnote: View {
     }
 }
 
-private struct ArtworkView: View {
+struct ArtworkView: View {
     let photo: PhotoItem
     var onImageReady: () -> Void = { }
+    var allowsNetworkAccess = true
+
+    var body: some View {
+        PhotoThumbnail(
+            assetIdentifier: photo.assetIdentifier,
+            targetPixelSize: 420,
+            image: photo.image,
+            allowsNetworkAccess: allowsNetworkAccess,
+            onImageReady: onImageReady
+        ) {
+            SampleArtwork(kind: photo.artwork)
+                .overlay {
+                    if photo.assetIdentifier != nil, allowsNetworkAccess {
+                        ProgressView()
+                            .tint(.white)
+                    }
+                }
+        }
+    }
+}
+
+private struct PhotoThumbnail<Placeholder: View>: View {
+    let assetIdentifier: String?
+    let targetPixelSize: CGFloat
+    var image: UIImage? = nil
+    var allowsNetworkAccess = true
+    var onImageReady: () -> Void = { }
+    @ViewBuilder let placeholder: () -> Placeholder
 
     @State private var loadedImage: UIImage?
     @State private var imageRequestID: PHImageRequestID?
 
     var body: some View {
         Group {
-            if let image = photo.image ?? loadedImage {
+            if let image = image ?? loadedImage {
                 // 由 Color.clear 决定布局尺寸，图片以 overlay 居中铺满后裁掉溢出，保证只显示中间部分
                 Color.clear
                     .overlay {
@@ -6351,17 +6218,11 @@ private struct ArtworkView: View {
                     }
                     .clipped()
             } else {
-                SampleArtwork(kind: photo.artwork)
-                    .overlay {
-                        if photo.assetIdentifier != nil {
-                            ProgressView()
-                                .tint(.white)
-                        }
-                    }
+                placeholder()
             }
         }
         .onAppear {
-            if photo.image != nil { onImageReady() }
+            if image != nil { onImageReady() }
             requestThumbnailIfNeeded()
         }
         .onDisappear {
@@ -6373,10 +6234,10 @@ private struct ArtworkView: View {
     }
 
     private func requestThumbnailIfNeeded() {
-        guard photo.image == nil,
+        guard image == nil,
               loadedImage == nil,
               imageRequestID == nil,
-              let identifier = photo.assetIdentifier else { return }
+              let identifier = assetIdentifier else { return }
 
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
         guard let asset = assets.firstObject else { return }
@@ -6384,10 +6245,10 @@ private struct ArtworkView: View {
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
         options.resizeMode = .fast
-        options.isNetworkAccessAllowed = true
+        options.isNetworkAccessAllowed = allowsNetworkAccess
         imageRequestID = PHImageManager.default().requestImage(
             for: asset,
-            targetSize: CGSize(width: 420, height: 420),
+            targetSize: CGSize(width: targetPixelSize, height: targetPixelSize),
             contentMode: .aspectFill,
             options: options
         ) { image, info in
@@ -7829,7 +7690,8 @@ private struct SettingsView: View {
                     }
                 }
             }
-            .navigationTitle("设置")
+            // 传入当前语言的标题，避免导航栏复用切换前缓存的文字。
+            .navigationTitle(L10n.text("设置"))
             .navigationBarTitleDisplayMode(.inline)
             .task {
                 await photoLibrary.refreshCacheSize()
@@ -7881,6 +7743,8 @@ struct PhotoItem: Identifiable {
     let motionKind: MotionPhotoKind
     /// 未获得整个图库访问时，保留选择器导入的原始动图，不能只存首帧 UIImage。
     let animatedImageData: Data?
+    /// 选择器导入的照片离开导入流程后，可能只剩缩略图可用。
+    let importedCaptureMetadata: PhotoCaptureMetadata?
 
     var isVideo: Bool { mediaType == .video }
     var durationText: String { VideoDuration.text(duration) }
@@ -7931,7 +7795,8 @@ struct PhotoItem: Identifiable {
         duration: TimeInterval = 0,
         localVideoURL: URL? = nil,
         motionKind: MotionPhotoKind = .none,
-        animatedImageData: Data? = nil
+        animatedImageData: Data? = nil,
+        importedCaptureMetadata: PhotoCaptureMetadata? = nil
     ) {
         self.id = assetIdentifier ?? UUID().uuidString
         self.originalTitle = title
@@ -7949,6 +7814,7 @@ struct PhotoItem: Identifiable {
         self.localVideoURL = localVideoURL
         self.motionKind = motionKind
         self.animatedImageData = animatedImageData
+        self.importedCaptureMetadata = importedCaptureMetadata
     }
 }
 
@@ -8061,7 +7927,7 @@ extension Color {
 
 struct ContentView_Previews: PreviewProvider {
     static var previews: some View {
-        ContentView()
+        ContentView(opensDailyBlindBoxFromWidget: .constant(false))
             .environmentObject(PurchaseStore())
             .environmentObject(RemoteConfigStore())
     }

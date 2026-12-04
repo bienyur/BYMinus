@@ -4,19 +4,31 @@
       "product_id": "com.bieny.minus.pro.yearly",
       "title": {
         "zh-Hans": "年会员",
-        "en": "Annual"
+        "en": "Annual",
+        "ru": "Годовая",
+        "ja": "年額プラン",
+        "ko": "연간 구독"
       },
       "subtitle": {
         "zh-Hans": "一年无限整理，约省 64%",
-        "en": "Unlimited organizing for one year, save about 64%"
+        "en": "Unlimited organizing for one year, save about 64%",
+        "ru": "Год разбора без ограничений, экономия около 64%",
+        "ja": "1 年間、上限なく整理。約 64% お得",
+        "ko": "1년 동안 무제한 정리, 약 64% 절약"
       },
       "badge": {
         "zh-Hans": "推荐",
-        "en": "BEST VALUE"
+        "en": "BEST VALUE",
+        "ru": "ВЫГОДНО",
+        "ja": "おすすめ",
+        "ko": "추천"
       },
       "price_suffix": {
         "zh-Hans": "/年",
-        "en": "/year"
+        "en": "/year",
+        "ru": "/год",
+        "ja": "/年",
+        "ko": "/년"
       },
       "recommended": true
     },
@@ -24,15 +36,24 @@
       "product_id": "com.bieny.minus.pro.monthly",
       "title": {
         "zh-Hans": "月会员",
-        "en": "Monthly"
+        "en": "Monthly",
+        "ru": "Месячная",
+        "ja": "月額プラン",
+        "ko": "월간 구독"
       },
       "subtitle": {
         "zh-Hans": "按月订阅，随时可取消",
-        "en": "Monthly subscription, cancel anytime"
+        "en": "Monthly subscription, cancel anytime",
+        "ru": "Подписку на месяц можно отменить в любое время",
+        "ja": "月ごとのサブスクリプション。いつでも解約できます",
+        "ko": "매월 구독, 언제든지 취소 가능"
       },
       "price_suffix": {
         "zh-Hans": "/月",
-        "en": "/month"
+        "en": "/month",
+        "ru": "/мес.",
+        "ja": "/月",
+        "ko": "/월"
       },
       "recommended": false
     },
@@ -40,11 +61,17 @@
       "product_id": "com.bieny.minus.pro.lifetime",
       "title": {
         "zh-Hans": "永久解锁",
-        "en": "Lifetime"
+        "en": "Lifetime",
+        "ru": "Бессрочный доступ",
+        "ja": "買い切りプラン",
+        "ko": "평생 이용권"
       },
       "subtitle": {
         "zh-Hans": "一次购买，永久使用",
-        "en": "One-time purchase, lifetime access"
+        "en": "One-time purchase, lifetime access",
+        "ru": "Разовая покупка, доступ навсегда",
+        "ja": "一度の購入でずっと使えます",
+        "ko": "한 번 결제하고 평생 이용"
       },
       "recommended": false
     }

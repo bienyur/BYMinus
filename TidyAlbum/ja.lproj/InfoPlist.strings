@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "Minus";
+"NSPhotoLibraryUsageDescription" = "Minus は、このデバイス上で写真やビデオを整理し、圧縮後のビデオを保存するために、写真ライブラリへのアクセスを必要とします。";
+"NSPhotoLibraryAddUsageDescription" = "整理した写真をライブラリに保存するため、Minus に許可を与えてください。";

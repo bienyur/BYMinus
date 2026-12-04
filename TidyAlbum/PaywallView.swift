@@ -24,7 +24,6 @@ struct PaywallView: View {
                 }
                 .frame(maxWidth: 720)
                 .padding(.horizontal, 20)
-                .padding(.top, 10)
                 .padding(.bottom, 130)
                 .frame(maxWidth: .infinity)
             }

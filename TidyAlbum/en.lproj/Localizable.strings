@@ -3,12 +3,17 @@
 "跟随系统" = "Follow System";
 "简体中文" = "Simplified Chinese";
 "English" = "English";
+"Русский" = "Русский";
+"日本語" = "日本語";
+"한국어" = "한국어";
 "默认跟随系统；也可以只为 Minus 选择语言。" = "Follows the system by default, or choose a language just for Minus.";
 
 /* Common */
 "取消" = "Cancel";
 "关闭" = "Close";
 "返回" = "Back";
+"分享" = "Share";
+"分享失败，请重试" = "Unable to share. Try again.";
 "继续" = "Continue";
 "完成" = "Done";
 "创建" = "Create";
@@ -88,6 +93,17 @@
 "加载下一批" = "Load Next Batch";
 
 /* Organize */
+"拍摄信息" = "Capture details";
+"相机" = "Camera";
+"镜头" = "Lens";
+"焦距" = "Focal length";
+"光圈" = "Aperture";
+"快门速度" = "Shutter speed";
+"拍摄位置" = "Capture location";
+"正在准备拍摄信息…" = "Preparing capture details…";
+"原片未记录相机参数" = "The original has no camera settings recorded";
+"暂时无法读取相机参数" = "Camera settings are temporarily unavailable";
+"暂无拍摄信息" = "No capture details available";
 "开始整理" = "Start Organizing";
 "正在准备接下来的照片和视频…" = "Preparing the next photos and videos…";
 "正在检查剩余项目…" = "Checking remaining items…";
@@ -130,8 +146,22 @@
 /* Albums and time */
 "新建相簿" = "New Album";
 "相簿名称" = "Album Name";
+"多选" = "Select";
+"合并" = "Merge";
+"选择目标相簿" = "Choose a Target Album";
+"合并相簿" = "Merge Albums";
+"合并到「%@」？" = "Merge into “%@”?";
+"已合并到「%@」" = "Merged into “%@”";
+"保留原相簿" = "Keep Source Albums";
+"删除原相簿" = "Delete Source Albums";
+"删除 %lld 个原相簿？" = "Delete source albums (%lld)?";
+"合并相簿需要完全访问照片。" = "Merging albums requires full access to Photos.";
+"合并相簿失败，请检查相簿状态后重试。" = "Couldn’t merge the albums. Check the albums and try again.";
+"无法删除原相簿，请检查相簿状态。" = "Couldn’t delete the source albums. Check the albums and try again.";
 "删除相簿" = "Delete Album";
 "删除相簿「%@」？" = "Delete “%@”?";
+"删除 %lld 个相簿？" = "Delete %lld albums?";
+"照片和视频会保留在图库中。" = "Photos and videos will stay in your library.";
 "删除相簿 %@" = "Delete album %@";
 "相簿里的照片不会被删除。" = "Photos in the album will not be deleted.";
 "删除相簿只是解散这个分类，里面的照片仍然留在图库里。" = "Deleting an album only removes the grouping. Its photos stay in your library.";
@@ -304,8 +334,9 @@
 
 "看得更细" = "Look Closer";
 "拿不定主意时，先把照片看清楚" = "Not sure yet? Get a better look first";
-"双击或双指捏合放大，放大后拖动看局部。" = "Double-tap or pinch to zoom, then drag to pan around.";
-"视频轻点播放，再轻点暂停。" = "Tap a video to play, tap again to pause.";
+"全屏预览" = "Full-Screen Preview";
+"轻点照片或视频进入全屏预览。" = "Tap a photo or video to preview it full screen.";
+"全屏中双击或双指捏合缩放，放大后可拖动查看细节。" = "In full screen, double-tap or pinch to zoom, then drag to see details.";
 "Live Photo 和动图长按播放，松手停下。" = "Press and hold a Live Photo or GIF to play it; release to stop.";
 "打开应用说明" = "Open App Overview";
 "商店截图" = "Store Screenshots";
@@ -419,7 +450,7 @@
 "购买已完成，权益稍后自动生效。" = "Purchase complete. Your entitlement will activate shortly.";
 "购买未完成：%@" = "Purchase not completed: %@";
 "继续 · %@" = "Continue · %@";
-/* 方案名、副标题、角标、周期后缀、划线原价都由 Offering metadata 自带中英文，不在这里维护 */
+/* 方案名、副标题、角标、周期后缀、划线原价的翻译由 Offering metadata 提供 */
 "网络连接失败，请检查网络后重试。" = "Network connection failed. Check your connection and try again.";
 "未检测到可用网络，请检查系统网络权限后重试。" = "No network access was detected. Check the app's network permission and try again.";
 "服务暂时不可用（%lld），请稍后重试。" = "The service is temporarily unavailable (%lld). Please try again later.";
@@ -437,7 +468,8 @@
 "已新建「%@」" = "Created “%@”";
 "新建相簿失败" = "Unable to create album";
 "已删除「%@」" = "Deleted “%@”";
-"删除相簿失败" = "Unable to delete album";
+"已删除 %lld 个相簿" = "Deleted %lld albums";
+"删除相簿失败" = "Unable to delete the selection";
 "所选项目暂时无法读取，请检查网络后重试" = "Some selected items could not be read. Check your connection and try again.";
 "已导入 %lld 项" = "Imported %lld items";
 "，%lld 项读取失败" = ", %lld failed to load";
@@ -553,3 +585,160 @@
 "发送" = "Send";
 "账号还在准备中，请稍后再试" = "Your account is still being set up. Please try again shortly.";
 "请求失败，请稍后再试" = "Request failed. Please try again later.";
+
+/* Video Compression */
+"视频压缩" = "Video Compression";
+"保留拍摄时间、位置和相簿顺序" = "Keep capture date, location, and album order";
+"允许访问照片后即可查看和压缩图库中的视频。" = "Allow Photos access to view and compress videos from your library.";
+"允许访问照片" = "Allow Photos Access";
+"打开设置" = "Open Settings";
+"拍摄时间" = "Capture Date";
+"全部时间" = "Any Time";
+"最近一个月" = "Last Month";
+"最近一年" = "Last Year";
+"一年以前" = "Over a Year Ago";
+"文件大小" = "File Size";
+"全部大小" = "Any Size";
+"100 MB 及以上" = "100 MB+";
+"500 MB 及以上" = "500 MB+";
+"1 GB 及以上" = "1 GB+";
+"排序方式" = "Sort By";
+"最新优先" = "Newest First";
+"最早优先" = "Oldest First";
+"从大到小" = "Largest First";
+"从小到大" = "Smallest First";
+"正在读取视频大小…" = "Reading video sizes…";
+"正在查找符合条件的视频…" = "Finding matching videos…";
+"没有符合条件的视频" = "No videos match these filters";
+"%lld 个视频" = "%lld videos";
+"已选 %lld 个" = "%lld selected";
+"已知大小 %@" = "%@ of known sizes";
+"正在读取大小…" = "Reading sizes…";
+"大小未知" = "Size unknown";
+"预览视频" = "Preview Video";
+"清空选择" = "Clear";
+"压缩" = "Compress";
+"压缩参数" = "Compression Settings";
+"分辨率" = "Resolution";
+"原分辨率" = "Original Resolution";
+"画质" = "Quality";
+"省空间" = "Smaller File";
+"标准" = "Standard";
+"高画质" = "Higher Quality";
+"帧率" = "Frame Rate";
+"原帧率" = "Original Frame Rate";
+"编码" = "Codec";
+"H.264 输出为 SDR。" = "H.264 output uses SDR.";
+"压缩后删除原视频" = "Delete Originals After Compression";
+"在设置中允许完全访问" = "Allow Full Access in Settings";
+"替换原视频需要完全访问照片，以保留原相簿。" = "Replacing videos requires full Photos access to preserve album membership.";
+"压缩版保留拍摄时间、位置和原相簿顺序，但会出现在「最近添加」。原视频移入「最近删除」。" = "Compressed videos keep the capture date, location, and order in their albums. They appear in Recently Added, and originals move to Recently Deleted.";
+"压缩版原位保存。系统会保留原视频供恢复，原视频仍占图库空间。" = "Compressed videos stay in place. Photos retains the originals for reverting edits, and the originals still use library storage.";
+"预计减少 %@" = "Estimated reduction %@";
+"原视频大小未知，暂无法估算" = "File sizes are needed for an estimate";
+"估算仅包含大小已知的视频。" = "The estimate includes videos with known file sizes.";
+"原帧率按 30 fps 估算，实际大小以压缩结果为准。" = "Estimates for the original frame rate use 30 fps. Actual sizes may vary.";
+"开始压缩" = "Start Compression";
+"停止压缩" = "Stop Compression";
+"正在处理第 %lld / %lld 个视频" = "Processing video %lld of %lld";
+"正在读取视频…" = "Reading video…";
+"正在压缩视频…" = "Compressing video…";
+"正在保存视频…" = "Saving video…";
+"压缩结果" = "Compression Results";
+"已压缩 %lld 个视频" = "%lld videos compressed";
+"压缩后的视频" = "Compressed Videos";
+"原视频已移入「最近删除」。" = "The originals moved to Recently Deleted.";
+"已停止压缩" = "Compression stopped";
+"%lld 个" = "%lld items";
+"压缩前" = "Before";
+"压缩后" = "After";
+"替换原视频需要完全访问照片" = "Replacing originals requires full Photos access";
+"无法访问视频" = "Video unavailable";
+"照片图库不允许修改这些视频" = "Photos restricts editing these videos";
+"原相簿无法编辑，已保留原视频" = "The original was kept because its album can't be edited";
+"读取视频失败" = "Couldn't read the video";
+"原视频大小未知" = "Original file size unknown";
+"编码失败" = "Encoding failed";
+"体积没有减少，已跳过" = "Skipped because the file didn't get smaller";
+"压缩期间视频发生变化" = "Video changed during compression";
+"保存失败" = "Couldn't save";
+"无法准备临时文件" = "Couldn't prepare temporary files";
+
+/* 首页进度卡与每月进度详情 */
+"整理进度" = "Progress";
+"每月进度" = "By Month";
+"相册已全部整理完" = "Your library is all sorted";
+"还剩 %@ 张 · 共 %@ 张" = "%@ left · %@ total";
+"查看每个月的整理进度" = "Shows how much of each month is organized";
+"整理完的月份" = "Months Done";
+"这个月没有照片" = "No photos this month";
+"按拍摄时间归到每个月，保留、待删除和已删除的都算已整理。点月份可以直接整理这个月。" = "Grouped by capture date. Kept, pending, and deleted items all count as organized. Tap a month to organize it.";
+"按拍摄时间" = "By capture date";
+"这个月已经整理完了" = "This month is already organized";
+"整理这个月的照片" = "Organizes the photos from this month";
+
+/* 首页预览：上次整理、照片盲盒 */
+"上次整理" = "Resume";
+"从上次停下的地方继续" = "Pick up where you left off";
+"照片盲盒" = "Mystery Box";
+"每天随机 %lld 张" = "%lld random picks a day";
+"今日已开完 · 明天再来" = "Done for today · Back tomorrow";
+"今天的盲盒开完了，明天再来" = "Today's mystery box is done. Come back tomorrow.";
+"每日盲盒" = "Daily Mystery Box";
+"点按直接整理今天的盲盒" = "Jump into today’s mystery box";
+"打开今日盲盒" = "Open today’s box";
+"连接相册后打开盲盒" = "Connect Photos to open";
+"今日已开完" = "Done for today";
+"剩余 %lld 项" = "%lld left";
+
+/* 整理页：视频 iCloud 提示、静音、拍摄信息里的时长和存储位置 */
+"视频存储在 iCloud，点击下载播放" = "Video is in iCloud. Tap to download and play";
+"静音" = "Mute";
+"取消静音" = "Unmute";
+"时长" = "Duration";
+"存储位置" = "Stored In";
+"本机" = "This iPhone";
+"%@，拍摄信息" = "%@, photo info";
+
+/* 整理页卡片浮层：视频控制条、实况按钮 */
+"视频加载失败，轻点重试" = "Couldn’t load video. Tap to retry";
+"停止" = "Stop";
+"播放%@" = "Play %@";
+"也可以长按照片播放" = "You can also touch and hold the photo to play";
+"实况" = "LIVE";
+"动图" = "GIF";
+
+/* 统计页 */
+"累计腾出空间" = "Space Freed";
+"还没有腾出空间" = "No space freed yet";
+"在「待删除」里确认删除后，释放的空间会累计在这里" = "Confirm deletions in Pending and the space you free will add up here";
+"已删除 %@ 项" = "%@ items deleted";
+"本月 %@" = "%@ this month";
+"还有 %@ 项待删除未确认" = "%@ pending items not confirmed";
+"确认后才会真正释放空间" = "Space is only freed after you confirm";
+"前往待删除" = "Go to Pending";
+"未整理" = "Not reviewed";
+"整理习惯" = "Habit";
+"天连续整理" = "day streak";
+"今天" = "Today";
+"近 7 天" = "Last 7 days";
+"单日最多" = "Best day";
+"今天整理几张，就能开始连续记录" = "Review a few today to start a streak";
+"今天还没整理，整理一张就能续上" = "Nothing reviewed today yet. One photo keeps the streak";
+"今天已打卡，明天继续" = "Done for today. Keep it up tomorrow";
+"整理热力图" = "Activity heatmap";
+"最近 %lld 周有 %lld 天整理过" = "Reviewed on %2$lld days in the last %1$lld weeks";
+"整理了 %@ 张" = "Reviewed %@";
+"这天没有整理" = "No reviews this day";
+"%lld 周前" = "%lld weeks ago";
+"少" = "Less";
+"多" = "More";
+"每月清理" = "Monthly Cleanup";
+"点柱子看详情" = "Tap a bar for details";
+"%@ · 删除 %@ 项" = "%@ · %@ deleted";
+"本月新增 %@ · 清理 %@" = "This month: %@ added · %@ cleaned";
+"这个月还没有新增和清理" = "Nothing added or cleaned this month";
+"清理跟上了新增，相册在变轻" = "Cleanup is keeping up. Your library is getting lighter";
+"新增比清理多 %@ 项" = "%@ more added than cleaned";
+"下一枚：%@" = "Next: %@";
+"全部勋章都拿到了" = "All badges unlocked";

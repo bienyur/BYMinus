@@ -11,6 +11,8 @@ final class MotionPhotoPlaybackModel: ObservableObject {
     @Published private(set) var animatedSource: AnimatedImageSource?
     @Published private(set) var progress = 0.0
     @Published private(set) var errorMessage: String?
+    /// 由「实况」按钮点开的播放：不用一直按着，实况放完一遍自己收起，动图则循环到再点一次
+    @Published private(set) var isLatched = false
 
     private var requestID: PHImageRequestID?
     private var decodeTask: Task<Void, Never>?
@@ -94,8 +96,25 @@ final class MotionPhotoPlaybackModel: ObservableObject {
         }
     }
 
+    /// 整理页「实况」按钮：没在播就开始，正在播就停
+    func togglePlayback(_ photo: PhotoItem) {
+        if isHolding, activePhotoID == photo.id {
+            endPress()
+        } else {
+            beginPress(photo)
+            isLatched = true
+        }
+    }
+
+    /// 实况播完一遍。按钮点开的就此收起；长按中的保持画面，等用户松手
+    func livePlaybackDidEnd() {
+        guard isLatched else { return }
+        endPress()
+    }
+
     func endPress() {
         isHolding = false
+        isLatched = false
         generation = nil
         if let requestID { PHImageManager.default().cancelImageRequest(requestID) }
         requestID = nil
@@ -120,6 +139,8 @@ final class MotionPhotoPlaybackModel: ObservableObject {
 
 struct MotionPhotoContent: View {
     @ObservedObject var playback: MotionPhotoPlaybackModel
+    /// 实况自带声音，整理页跟视频共用同一个静音偏好
+    var isMuted = false
 
     var body: some View {
         Group {
@@ -130,7 +151,7 @@ struct MotionPhotoContent: View {
                     .padding(18)
                     .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 16))
             } else if let livePhoto = playback.livePhoto {
-                LivePhotoSurface(livePhoto: livePhoto)
+                LivePhotoSurface(livePhoto: livePhoto, isMuted: isMuted, onPlaybackEnded: playback.livePlaybackDidEnd)
             } else if let source = playback.animatedSource {
                 AnimatedPhotoSurface(source: source, onFailure: playback.reportDecodeFailure)
             } else {
@@ -154,9 +175,22 @@ struct MotionPhotoContent: View {
 
 private struct LivePhotoSurface: UIViewRepresentable {
     let livePhoto: PHLivePhoto
+    var isMuted = false
+    var onPlaybackEnded: (() -> Void)?
+
+    final class Coordinator: NSObject, PHLivePhotoViewDelegate {
+        var onPlaybackEnded: (() -> Void)?
+
+        func livePhotoView(_ livePhotoView: PHLivePhotoView, didEndPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
+            onPlaybackEnded?()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> PHLivePhotoView {
         let view = PHLivePhotoView()
+        view.delegate = context.coordinator
         view.contentMode = .scaleAspectFit
         view.backgroundColor = .black
         view.isUserInteractionEnabled = false
@@ -165,6 +199,8 @@ private struct LivePhotoSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PHLivePhotoView, context: Context) {
+        context.coordinator.onPlaybackEnded = onPlaybackEnded
+        view.isMuted = isMuted
         guard view.livePhoto !== livePhoto else { return }
         view.livePhoto = livePhoto
         view.startPlayback(with: .full)

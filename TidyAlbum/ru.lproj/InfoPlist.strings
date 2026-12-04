@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "Minus";
+"NSPhotoLibraryUsageDescription" = "Minus нужен доступ к медиатеке, чтобы разбирать фото и видео на этом устройстве и сохранять сжатые видео.";
+"NSPhotoLibraryAddUsageDescription" = "Разрешите Minus сохранять разобранные фото в медиатеку.";

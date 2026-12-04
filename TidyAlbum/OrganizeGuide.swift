@@ -479,10 +479,11 @@ private struct GuideButtonsPage: View {
 
 // MARK: - 第四页：看得更细
 
-/// 演示放大：双击放大再拖动看局部
+/// 演示点开预览、放大和平移。
 private struct GuideViewingPage: View {
     let demo: GuideDemoContext
 
+    @State private var isFullScreen = false
     @State private var scale: CGFloat = 1
     @State private var pan: CGSize = .zero
     @State private var showsTapRipple = false
@@ -493,6 +494,8 @@ private struct GuideViewingPage: View {
             subtitle: "拿不定主意时，先把照片看清楚"
         ) {
             GuideStage {
+                if isFullScreen { Color.black }
+
                 GuidePhotoCard()
                     .scaleEffect(scale)
                     .offset(pan)
@@ -503,36 +506,46 @@ private struct GuideViewingPage: View {
             }
         } caption: {
             VStack(alignment: .leading, spacing: 10) {
-                GuideTip(symbol: "arrow.up.left.and.arrow.down.right", text: L10n.text("双击或双指捏合放大，放大后拖动看局部。"))
-                GuideTip(symbol: "play.circle", text: L10n.text("视频轻点播放，再轻点暂停。"))
+                GuideTip(symbol: "arrow.up.left.and.arrow.down.right", text: L10n.text("轻点照片或视频进入全屏预览。"))
+                GuideTip(symbol: "magnifyingglass", text: L10n.text("全屏中双击或双指捏合缩放，放大后可拖动查看细节。"))
                 GuideTip(symbol: "livephoto", text: L10n.text("Live Photo 和动图长按播放，松手停下。"))
             }
         }
         .task(id: demo.isActive) { await runLoop() }
     }
 
-    /// 一遍 = 双击放大、拖动看局部、再缩回去
     private func runLoop() async {
         guard demo.isActive else { return }
 
         // 上一轮可能是被翻页打断的，先无动画复位，别从半路接着演
+        isFullScreen = false
         scale = 1
         pan = .zero
 
         var playedCount = 0
         while !Task.isCancelled {
-            // 先来一下双击的涟漪，再跟着放大，顺序反了就看不出是双击触发的
             showsTapRipple = false
             withAnimation(.easeOut(duration: 0.45)) { showsTapRipple = true }
             guard await GuideClock.wait(180) else { return }
 
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) { scale = 1.8 }
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) {
+                isFullScreen = true
+                scale = 1.47
+            }
+            guard await GuideClock.wait(620) else { return }
+
+            showsTapRipple = false
+            withAnimation(.easeOut(duration: 0.45)) { showsTapRipple = true }
+            guard await GuideClock.wait(180) else { return }
+
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) { scale = 2.45 }
             guard await GuideClock.wait(620) else { return }
 
             withAnimation(.easeInOut(duration: 1)) { pan = CGSize(width: -30, height: 20) }
             guard await GuideClock.wait(1_050) else { return }
 
             withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                isFullScreen = false
                 scale = 1
                 pan = .zero
             }
