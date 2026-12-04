@@ -36,6 +36,12 @@ enum OrganizeDeletionResult {
     case quotaExceeded
 }
 
+/// 免费用户这一轮还能确认删除多少：张数和字节两个上限，哪个先碰到算哪个
+struct OrganizeFreeQuota: Equatable {
+    let remainingCount: Int
+    let remainingBytes: Int64
+}
+
 /// 统一的整理页：顶部是这张照片的信息，中间是图片，底部是撤回、删除、保留、添加
 struct OrganizeView: View {
     @Binding var inbox: [PhotoItem]
@@ -54,6 +60,11 @@ struct OrganizeView: View {
     /// 只确认删除这一轮标记的项目，历史待删除项目不在这个范围里。
     let onDeleteSession: ([PhotoItem], @escaping (OrganizeDeletionResult) -> Void) -> Void
     let onClose: () -> Void
+    /// 免费用户剩余的删除额度；会员、照片盲盒（不占额度）时为 nil，整理页就不做额度提醒
+    var freeQuota: OrganizeFreeQuota? = nil
+    /// 这一轮标记删除用满免费额度时调用，参数表示是否已经超出（额度本来就用光了）。
+    /// 返回 true 表示上层弹了评分领额度的提示；返回 false 或没传时，整理页自己弹一条轻提示
+    var onReachFreeQuota: ((_ exceeded: Bool) -> Bool)? = nil
 
     @State private var dragOffset: CGSize = .zero
     @State private var isAnimatingOut = false
@@ -72,6 +83,8 @@ struct OrganizeView: View {
     @State private var deletionReviewFinishedQueue: Bool?
     @State private var isDeletingSession = false
     @State private var summary: OrganizeSessionSummary?
+    /// 这一轮已经提醒过「额度用满」，避免之后每滑一张都弹；额度变多（领到评分奖励）后重新计
+    @State private var hasNotifiedFreeQuota = false
     /// 第一次进整理页先讲一遍手势，看过之后不再打扰；设置里可以重看
     @AppStorage(OrganizeGuidePreference.seenKey) private var hasSeenGuide = false
 
@@ -200,9 +213,42 @@ struct OrganizeView: View {
             hint = nil
         }
         .onChange(of: sessionDeleteBytes) { values in
+            // 体积是后台补齐的，补齐后可能刚好碰到字节上限
+            checkFreeQuota(justDeleted: false)
             guard var updated = summary else { return }
             updated.pendingBytes = values.values.reduce(0, +)
             summary = updated
+        }
+        // 只在额度变多时提示（领到了评分奖励）；确认删除后额度变少不用说
+        .onChange(of: freeQuota?.remainingCount ?? 0) { [previous = freeQuota?.remainingCount ?? 0] remaining in
+            guard remaining > previous, hasNotifiedFreeQuota else { return }
+            hasNotifiedFreeQuota = false
+            hint = ToastMessage(L10n.text("额度已到账，可以接着整理了"))
+        }
+    }
+
+    /// 每标记一张删除就对照一次免费额度：快到时轻提示还剩几张，正好用满时交给上层弹评分领额度，
+    /// 而不是等用户整理完一大堆、确认删除时才被拦下
+    private func checkFreeQuota(justDeleted: Bool) {
+        guard let freeQuota, summary == nil, deletionReviewFinishedQueue == nil else { return }
+        let stagedCount = sessionDeletedPhotos.count
+        let stagedBytes = sessionDeleteBytes.values.reduce(0, +)
+        let reachedCount = stagedCount >= freeQuota.remainingCount
+        let reachedBytes = stagedBytes >= freeQuota.remainingBytes
+
+        if reachedCount || reachedBytes {
+            guard !hasNotifiedFreeQuota else { return }
+            hasNotifiedFreeQuota = true
+            let exceeded = stagedCount > freeQuota.remainingCount || stagedBytes > freeQuota.remainingBytes
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            if onReachFreeQuota?(exceeded) != true {
+                hint = ToastMessage(L10n.text("免费额度已用满，再标记的会先留在待删除"))
+            }
+        } else if justDeleted {
+            let left = freeQuota.remainingCount - stagedCount
+            if left <= 3 {
+                hint = ToastMessage(L10n.format("免费额度还剩 %lld 张", left))
+            }
         }
     }
 
@@ -254,6 +300,7 @@ struct OrganizeView: View {
             if let removedPhoto {
                 onDecision(removedPhoto, decision)
                 feedback.impactOccurred(intensity: decision == .delete ? 0.9 : 0.7)
+                if decision == .delete { checkFreeQuota(justDeleted: true) }
 
                 // 不等当前批次见底才加载；用户继续滑动时后台已经把下一批接上。
                 Task { await loadMoreIfNeeded() }
@@ -407,6 +454,7 @@ struct OrganizeView: View {
     }
 
     private func continueOrganizing() {
+        hasNotifiedFreeQuota = false
         history.removeAll()
         sessionKeptCount = 0
         sessionDeletedPhotoIDs.removeAll()

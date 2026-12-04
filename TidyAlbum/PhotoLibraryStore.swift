@@ -437,6 +437,8 @@ final class PhotoLibraryStore: ObservableObject {
     private let quotaDeletedCountKey = "tidyAlbum.quota.deletedCount"
     private let quotaReleasedBytesKey = "tidyAlbum.quota.releasedBytes"
     private let reviewRewardClaimedKey = "tidyAlbum.quota.reviewRewardClaimed"
+    /// 照片盲盒不占免费额度，碰不到额度上的评分提示，所以盲盒里第一次删除成功后单独请求一次评分
+    private let blindBoxReviewRequestedKey = "tidyAlbum.blindBox.reviewRequested"
 
     private var keptIdentifiers: Set<String> = []
     private var pendingIdentifiers: Set<String> = []
@@ -1482,10 +1484,18 @@ final class PhotoLibraryStore: ObservableObject {
                     return
                 }
 
-                let shouldRequestReview = self.defaults.integer(forKey: self.deletedCountKey) == 0
+                var isFirstDeletion = self.defaults.integer(forKey: self.deletedCountKey) == 0
+#if DEBUG
+                // 调试里重置过评分状态时，删过东西也当作「首次删除」，方便反复测评分弹窗
+                isFirstDeletion = isFirstDeletion || self.isDebugReviewPromptArmed
+#endif
+                let shouldRequestReview = isFirstDeletion
                     && !self.defaults.bool(forKey: self.firstDeletionReviewScheduledKey)
                 if shouldRequestReview {
                     self.defaults.set(true, forKey: self.firstDeletionReviewScheduledKey)
+#if DEBUG
+                    self.isDebugReviewPromptArmed = false
+#endif
                 }
 
                 let deletedIDs = Set(identifiers)
@@ -2006,7 +2016,14 @@ final class PhotoLibraryStore: ObservableObject {
         defaults.set(Int(quotaReleasedBytes), forKey: quotaReleasedBytesKey)
     }
 
-    /// 评分结果无法从 App Store 回传；按产品约定，点击跳转并等待 5 秒后即可领取一次。
+    /// 盲盒里删除成功后调用：第一次返回 true（该弹评分了）并记下来，之后都返回 false
+    func consumeBlindBoxReviewRequest() -> Bool {
+        guard !defaults.bool(forKey: blindBoxReviewRequestedKey) else { return false }
+        defaults.set(true, forKey: blindBoxReviewRequestedKey)
+        return true
+    }
+
+    /// 评分结果不会回传；按产品约定，弹出 App 内评分框后即可领取一次。
     @discardableResult
     func grantReviewReward() -> Bool {
         guard !hasClaimedReviewReward else { return false }
@@ -2016,6 +2033,20 @@ final class PhotoLibraryStore: ObservableObject {
     }
 
 #if DEBUG
+    /// 重置评分状态后，下一次确认删除不看历史删除数，照样弹一次系统评分框。只在内存里，重启 App 后失效
+    private var isDebugReviewPromptArmed = false
+
+    /// 调试用：把「是否评分过」恢复成没评过——
+    /// 评分换额度可以重新领，首次删除后的系统评分框会在下一次确认删除后再弹一次，
+    /// 照片盲盒第一次删除后的评分也会再弹。删除统计和额度不动
+    func resetReviewState() {
+        hasClaimedReviewReward = false
+        defaults.removeObject(forKey: reviewRewardClaimedKey)
+        defaults.removeObject(forKey: firstDeletionReviewScheduledKey)
+        defaults.removeObject(forKey: blindBoxReviewRequestedKey)
+        isDebugReviewPromptArmed = true
+    }
+
     /// 调试时不用卸载重装也能把额度归零。
     func resetQuotaLedger() {
         quotaDeletedCount = 0

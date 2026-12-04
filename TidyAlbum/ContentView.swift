@@ -12,7 +12,6 @@ struct ContentView: View {
 
     @EnvironmentObject private var purchaseStore: PurchaseStore
     @EnvironmentObject private var remoteConfig: RemoteConfigStore
-    @Environment(\.openURL) private var openURL
     @Environment(\.requestReview) private var requestReview
     /// 回到前台时刷新首页合集：App 挂在后台跨过零点，照片盲盒要换成新一天的
     @Environment(\.scenePhase) private var scenePhase
@@ -62,6 +61,8 @@ struct ContentView: View {
     /// 整理页里弹的付费页。整理页本身就是首页弹出的全屏页，首页不能再叠一个，只能由整理页来弹
     @State private var showOrganizePaywall = false
     @State private var showReviewRewardPrompt = false
+    /// 评分弹窗是整理中刚好用满额度弹的（true），还是确认删除时超出额度弹的（false），文案不同
+    @State private var isQuotaPromptLimitReached = false
     @State private var showPhotoSearch = false
     @State private var showVideoCompression = false
     @State private var paywallEntryReason = "quota_exceeded"
@@ -148,7 +149,9 @@ struct ContentView: View {
                     finishOrganizeSession()
                     isOrganizing = false
                     organizeStartPhoto = nil
-                }
+                },
+                freeQuota: organizeFreeQuota(),
+                onReachFreeQuota: handleOrganizeQuotaReached
             )
             .modifier(OrganizeQuotaPrompts(
                 showPaywall: $showOrganizePaywall,
@@ -211,7 +214,9 @@ struct ContentView: View {
                     organizingCollection = nil
                     collectionQueue = []
                     collectionTotalCount = 0
-                }
+                },
+                freeQuota: organizeFreeQuota(isBlindBox: collection.kind.isBlindBox),
+                onReachFreeQuota: handleOrganizeQuotaReached
             )
             .modifier(OrganizeQuotaPrompts(
                 showPaywall: $showOrganizePaywall,
@@ -367,7 +372,13 @@ struct ContentView: View {
             return
         }
 
-        deletePhotos(photos, source: isBlindBox ? "blind_box" : "session", countsTowardQuota: !isBlindBox) { success in
+        deletePhotos(
+            photos,
+            source: isBlindBox ? "blind_box" : "session",
+            countsTowardQuota: !isBlindBox,
+            // 盲盒不走免费额度，碰不到额度上的评分提示，第一次删除成功就直接弹系统评分框
+            requestsReviewOnSuccess: { isBlindBox && photoLibrary.consumeBlindBoxReviewRequest() }
+        ) { success in
             completion(success ? .success : .failed)
         }
     }
@@ -376,6 +387,7 @@ struct ContentView: View {
         _ photos: [PhotoItem],
         source: String,
         countsTowardQuota: Bool = true,
+        requestsReviewOnSuccess: @escaping () -> Bool = { false },
         completion: @escaping (Bool) -> Void
     ) {
         photoLibrary.delete(photos: photos, countsTowardQuota: countsTowardQuota) { result in
@@ -390,7 +402,8 @@ struct ContentView: View {
             AnalyticsReporter.shared.track(.deleteConfirm(source: source, photoCount: photos.count, freedMB: freedMB))
             completion(true)
 
-            if shouldRequestReview {
+            // 两种情况合并成一次请求：图库首次删除、照片盲盒首次删除
+            if requestsReviewOnSuccess() || shouldRequestReview {
                 Task { @MainActor in
                     // 等系统删除确认框收起、删除结果显示后再请求评分。
                     try? await Task.sleep(for: .milliseconds(750))
@@ -412,16 +425,17 @@ struct ContentView: View {
         if showReviewRewardPrompt {
             QuotaExceededPromptView(
                 rewardText: FreeQuota.reviewRewardSummaryText,
+                isLimitReached: isQuotaPromptLimitReached,
+                onRate: {
+                    AnalyticsReporter.shared.track(.quotaPromptAction(action: "rate"))
+                    requestInAppReviewAndGrantReward()
+                },
                 onUpgrade: {
                     AnalyticsReporter.shared.track(.quotaPromptAction(action: "upgrade"))
                     dismissReviewRewardPrompt()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                         presentPaywall(reason: "quota_exceeded")
                     }
-                },
-                onRate: {
-                    AnalyticsReporter.shared.track(.quotaPromptAction(action: "rate"))
-                    openReviewPageAndScheduleReward()
                 },
                 onCancel: {
                     AnalyticsReporter.shared.track(.quotaPromptAction(action: "dismiss"))
@@ -450,10 +464,32 @@ struct ContentView: View {
             presentPaywall(reason: "quota_exceeded")
         } else {
             AnalyticsReporter.shared.track(.quotaExceeded(source: source, prompt: "offer"))
+            isQuotaPromptLimitReached = false
             withAnimation(.spring(response: 0.4, dampingFraction: 0.78)) {
                 showReviewRewardPrompt = true
             }
         }
+    }
+
+    /// 整理页提醒用的剩余免费额度；会员、照片盲盒（不占额度）时不提醒
+    private func organizeFreeQuota(isBlindBox: Bool = false) -> OrganizeFreeQuota? {
+        guard isFreeTier, !isBlindBox else { return nil }
+        return OrganizeFreeQuota(
+            remainingCount: max(photoLibrary.quotaDeletionLimit - photoLibrary.quotaDeletedCount, 0),
+            remainingBytes: max(photoLibrary.quotaReleasedBytesLimit - photoLibrary.quotaReleasedBytes, 0)
+        )
+    }
+
+    /// 整理中用满免费额度：还没领过评分奖励就弹评分领额度。领过了返回 false，
+    /// 由整理页弹条轻提示，不在滑动中途甩出付费页；确认删除超额时照常走付费页
+    private func handleOrganizeQuotaReached(exceeded: Bool) -> Bool {
+        guard !photoLibrary.hasClaimedReviewReward else { return false }
+        AnalyticsReporter.shared.track(.quotaExceeded(source: "organize", prompt: "offer"))
+        isQuotaPromptLimitReached = !exceeded
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.78)) {
+            showReviewRewardPrompt = true
+        }
+        return true
     }
 
     /// 首页卡片点了直接拉起 Apple 支付确认，续费价格由系统支付页展示。
@@ -471,24 +507,25 @@ struct ContentView: View {
         }
     }
 
-    private func openReviewPageAndScheduleReward() {
+    /// App 内系统评分框代替跳转 App Store。先收起我们自己的弹窗再请求；
+    /// 系统框不回传用户是否真的评了分，也可能因频率限制不出现，按产品约定请求过就发放一次奖励
+    private func requestInAppReviewAndGrantReward() {
         dismissReviewRewardPrompt()
-        let reviewURL = URL(string: "https://apps.apple.com/app/id6805741070?action=write-review")!
-        print("[Minus Review Reward] Opening App Store URL: \(reviewURL.absoluteString)")
-        openURL(reviewURL) { accepted in
-            print("[Minus Review Reward] openURL accepted: \(accepted)")
-        }
-
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled, photoLibrary.grantReviewReward() else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            requestReview()
+            guard photoLibrary.grantReviewReward() else { return }
             AnalyticsReporter.shared.track(.reviewRewardGranted)
-            showToast(
-                L10n.format(
-                    "奖励已到账：额外获得 %@ 免费清理额度。",
-                    FreeQuota.reviewRewardSummaryText
+            // 整理页开着时根视图的提示条会被挡住，整理页会在额度变多时自己提示
+            if !isOrganizePresented {
+                showToast(
+                    L10n.format(
+                        "奖励已到账：额外获得 %@ 免费清理额度。",
+                        FreeQuota.reviewRewardSummaryText
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -690,7 +727,8 @@ struct ContentView: View {
                     Task { await photoLibrary.loadNextBatch() }
                 },
                 onDeleteSession: deleteSessionPhotos,
-                onBack: { showPhotoSearch = false }
+                onBack: { showPhotoSearch = false },
+                freeQuota: organizeFreeQuota()
             )
         }
     }
@@ -1121,24 +1159,20 @@ private struct OrganizeAnalyticsSession {
     var decisions: [String: Bool] = [:]
 }
 
-/// 免费额度用完时的弹窗：主推开通会员（大标题、卖点、主按钮），
-/// 评分领取额度退到底部做次要选项，只在还没领过评分奖励时出现（领过的直接进付费页）
+/// 免费额度相关的评分弹窗：评个分领一次额外额度是主选项，升级 Pro 退到第二个按钮。
+/// 只在还没领过评分奖励时出现（领过的直接进付费页）。两种场合文案不同：
+/// - limitReached：整理时这一轮标记删除的正好用满免费额度，提前告诉用户，不等整理完一大堆再拦
+/// - 否则：确认删除时发现超出额度
 private struct QuotaExceededPromptView: View {
-    /// 评分奖励的额度说明，例如「20 张 / 100 MB」
+    /// 评分奖励的额度说明，例如「50 张或 200 MB」
     let rewardText: String
-    let onUpgrade: () -> Void
+    let isLimitReached: Bool
     let onRate: () -> Void
+    let onUpgrade: () -> Void
     let onCancel: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isAnimating = false
-
-    /// 会员卖点，和付费页的权益文案保持一致
-    private static let benefits: [(symbol: String, title: String)] = [
-        ("infinity", "无限整理"),
-        ("square.grid.2x2.fill", "全部智能分组"),
-        ("lock.shield.fill", "100% 本机处理")
-    ]
 
     var body: some View {
         ZStack {
@@ -1148,12 +1182,12 @@ private struct QuotaExceededPromptView: View {
 
             VStack(spacing: 0) {
                 HStack {
-                    Text("免费额度已用完")
+                    Text(L10n.text(isLimitReached ? "免费额度已用满" : "免费额度不够了"))
                         .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundStyle(Color.tidyAccent)
+                        .foregroundStyle(Color.tidyAmber)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
-                        .background(Color.tidyAccent.opacity(0.12), in: Capsule())
+                        .background(Color.tidyAmber.opacity(0.14), in: Capsule())
 
                     Spacer()
 
@@ -1163,33 +1197,38 @@ private struct QuotaExceededPromptView: View {
                             .foregroundStyle(Color.tidyMuted)
                             .frame(width: 32, height: 32)
                             .background(Color.tidyElevated, in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
                     }
-                    .accessibilityLabel(Text("取消"))
+                    .accessibilityLabel(L10n.text("稍后"))
                 }
 
-                proArtwork
-                    .padding(.top, 8)
+                starArtwork
+                    .padding(.top, 4)
 
-                Text("升级 Minus Pro")
-                    .font(.system(size: 26, weight: .heavy, design: .rounded))
+                Text(L10n.format("评个分，再领 %@ 免费额度", rewardText))
+                    .font(.system(size: 24, weight: .heavy, design: .rounded))
                     .foregroundStyle(Color.tidyInk)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 14)
 
-                Text("解锁无限整理与清理")
-                    .font(.system(size: 14, weight: .medium, design: .rounded))
-                    .foregroundStyle(Color.tidyMuted)
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 6)
+                Text(
+                    isLimitReached
+                        ? L10n.text("这一轮标记的照片可以照常确认删除。评分后额度马上到账，接着整理不用停。")
+                        : L10n.text("这次要删除的超出了免费额度。评分后额度马上到账，再确认删除就行。")
+                )
+                .font(.system(size: 14, weight: .medium, design: .rounded))
+                .foregroundStyle(Color.tidyMuted)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 8)
 
-                benefitList
-                    .padding(.top, 18)
-
-                // 主按钮：开会员
-                Button(action: onUpgrade) {
+                // 主按钮：App 内系统评分框，不跳出 App
+                Button(action: onRate) {
                     HStack(spacing: 9) {
-                        Image(systemName: "crown.fill")
-                        Text("解锁 Minus Pro")
+                        Image(systemName: "star.fill")
+                        Text(L10n.text("评分领取额度"))
                     }
                     .font(.system(size: 17, weight: .heavy, design: .rounded))
                     .foregroundStyle(Color.tidyOnAccent)
@@ -1206,25 +1245,26 @@ private struct QuotaExceededPromptView: View {
                     .shadow(color: Color.tidyAccent.opacity(0.26), radius: 14, y: 7)
                 }
                 .buttonStyle(CardPressStyle())
-                .padding(.top, 20)
+                .padding(.top, 22)
 
-                // 次要选项：去评分换一次额度。描边浅色按钮，明显比主按钮弱一级
-                Button(action: onRate) {
+                // 次要选项：升级会员，无限整理。描边浅色按钮，明显比主按钮弱一级
+                Button(action: onUpgrade) {
                     HStack(spacing: 7) {
-                        Image(systemName: "star.fill")
-                            .foregroundStyle(Color.tidyAmber)
-                        Text(L10n.format("评分领取 %@ 免费额度", rewardText))
+                        Image(systemName: "crown.fill")
+                            .foregroundStyle(Color.tidyAccent)
+                        Text(L10n.text("升级 Minus Pro，无限整理"))
                             .foregroundStyle(Color.tidyInk)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                     }
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 44)
+                    .frame(height: 46)
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .stroke(Color.tidyHairline, lineWidth: 1)
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(CardPressStyle())
                 .padding(.top, 10)
@@ -1254,72 +1294,43 @@ private struct QuotaExceededPromptView: View {
         }
     }
 
-    /// 三条会员权益，放在一块浅底里，每条前面一个柠檬色小图标
-    private var benefitList: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(Self.benefits, id: \.title) { benefit in
-                HStack(spacing: 12) {
-                    Image(systemName: benefit.symbol)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Color.tidyAccent)
-                        .frame(width: 28, height: 28)
-                        .background(Color.tidyAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    // title 是纯 String，不会自动查表，必须显式走 L10n
-                    Text(L10n.text(benefit.title))
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color.tidyInk)
-                    Spacer(minLength: 0)
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 12, weight: .heavy))
-                        .foregroundStyle(Color.tidyKeep)
-                }
-            }
-        }
-        .padding(14)
-        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.tidyHairline, lineWidth: 1)
-        )
-    }
-
-    /// 顶部的皇冠：外圈呼吸、皇冠轻轻摇摆，两颗小星星闪烁
-    private var proArtwork: some View {
+    /// 顶部的星星：外圈呼吸、星星轻轻摇摆，两颗小星光闪烁
+    private var starArtwork: some View {
         ZStack {
             Circle()
-                .fill(Color.tidyAccent.opacity(0.10))
+                .fill(Color.tidyAmber.opacity(0.10))
                 .frame(width: 96, height: 96)
                 .scaleEffect(isAnimating ? 1.08 : 0.94)
 
             Circle()
-                .stroke(Color.tidyAccent.opacity(isAnimating ? 0.08 : 0.32), lineWidth: 2)
+                .stroke(Color.tidyAmber.opacity(isAnimating ? 0.08 : 0.32), lineWidth: 2)
                 .frame(width: 88, height: 88)
                 .scaleEffect(isAnimating ? 1.22 : 0.92)
 
-            Image(systemName: "crown.fill")
+            Image(systemName: "star.fill")
                 .font(.system(size: 30, weight: .bold))
                 .foregroundStyle(Color.tidyOnAccent)
                 .frame(width: 64, height: 64)
                 .background(
                     LinearGradient(
-                        colors: [Color.tidyAccent, Color.tidyKeep],
+                        colors: [Color.tidyAmber, Color.tidyAccent],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
                     in: Circle()
                 )
-                .rotationEffect(.degrees(isAnimating ? 4 : -4))
-                .shadow(color: Color.tidyAccent.opacity(0.32), radius: 14)
+                .rotationEffect(.degrees(isAnimating ? 6 : -6))
+                .shadow(color: Color.tidyAmber.opacity(0.32), radius: 14)
 
             Image(systemName: "sparkle")
                 .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(Color.tidyAccent)
+                .foregroundStyle(Color.tidyAmber)
                 .offset(x: isAnimating ? 54 : 48, y: isAnimating ? -36 : -29)
                 .opacity(isAnimating ? 1 : 0.45)
 
             Image(systemName: "sparkle")
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(Color.tidyKeep)
+                .foregroundStyle(Color.tidyAccent)
                 .offset(x: isAnimating ? -50 : -43, y: isAnimating ? 33 : 27)
                 .opacity(isAnimating ? 0.55 : 1)
         }

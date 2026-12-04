@@ -756,3 +756,18 @@
 "新增比清理多 %@ 项" = "%@ more added than cleaned";
 "下一枚：%@" = "Next: %@";
 "全部勋章都拿到了" = "All badges unlocked";
+
+/* 免费额度提醒与 App 内评分 */
+"免费额度已用满" = "Free quota used up";
+"免费额度不够了" = "Not enough free quota";
+"稍后" = "Later";
+"评个分，再领 %@ 免费额度" = "Rate us and get %@ more free";
+"这一轮标记的照片可以照常确认删除。评分后额度马上到账，接着整理不用停。" = "Photos marked this round can still be deleted. Your bonus arrives right after you rate, so you can keep going.";
+"这次要删除的超出了免费额度。评分后额度马上到账，再确认删除就行。" = "This deletion goes over your free quota. Rate us and the bonus arrives instantly, then confirm again.";
+"评分领取额度" = "Rate to Get Bonus";
+"升级 Minus Pro，无限整理" = "Upgrade to Minus Pro for unlimited cleanup";
+"额度已到账，可以接着整理了" = "Bonus added. Keep going";
+"免费额度已用满，再标记的会先留在待删除" = "Free quota used up. New marks will stay in Pending";
+"免费额度还剩 %lld 张" = "%lld free deletions left";
+"重置评分状态（调试）" = "Reset Rating State (Debug)";
+"已重置" = "Reset";

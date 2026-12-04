@@ -11,6 +11,8 @@ struct SettingsView: View {
     @State private var showsPaywall = false
     @State private var showsOrganizeGuide = false
 #if DEBUG
+    /// 点过「重置评分状态」后在按钮右边提示一下，避免以为没点上
+    @State private var didResetReviewState = false
     @State private var showsStoreShowcase = false
     @State private var showsScanDebug = false
 #endif
@@ -59,6 +61,23 @@ struct SettingsView: View {
                         photoLibrary.resetQuotaLedger()
                     } label: {
                         Label("重置免费额度（调试）", systemImage: "arrow.counterclockwise.circle")
+                    }
+
+                    // 恢复成没评过分：额度用完时重新出现「评分换额度」，下一次确认删除后再弹系统评分框
+                    Button(role: .destructive) {
+                        photoLibrary.resetReviewState()
+                        didResetReviewState = true
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    } label: {
+                        HStack {
+                            Label("重置评分状态（调试）", systemImage: "star.slash")
+                            Spacer()
+                            if didResetReviewState {
+                                Text("已重置")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.tidyMuted)
+                            }
+                        }
                     }
 #endif
                 } header: {

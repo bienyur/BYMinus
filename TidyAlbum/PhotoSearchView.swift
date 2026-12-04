@@ -12,6 +12,8 @@ struct PhotoSearchView: View {
     let onUndoDecision: (PhotoItem) -> Void
     let onDeleteSession: ([PhotoItem], @escaping (OrganizeDeletionResult) -> Void) -> Void
     let onBack: () -> Void
+    /// 透传给整理页做额度提醒。搜索页的整理是自己弹的全屏页，根视图的评分弹窗盖不上去，只用轻提示
+    var freeQuota: OrganizeFreeQuota? = nil
 
     @State private var query = ""
     @State private var request: PhotoSearchRequest?
@@ -67,7 +69,8 @@ struct PhotoSearchView: View {
                     await photoLibrary.createAlbum(named: name, initialPhoto: photo)
                 },
                 onDeleteSession: onDeleteSession,
-                onClose: { showsOrganizer = false }
+                onClose: { showsOrganizer = false },
+                freeQuota: freeQuota
             )
         }
         .sheet(isPresented: $showsScopeSettings, onDismiss: refreshSearchForScope) {
