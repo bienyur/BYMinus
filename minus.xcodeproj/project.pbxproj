@@ -34,6 +34,7 @@
 		C10000000000000000110002 /* PhotoModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000110001 /* PhotoModels.swift */; };
 		C10000000000000000110004 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000110003 /* Theme.swift */; };
 		C10000000000000000110006 /* SharedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000110005 /* SharedViews.swift */; };
+		C10000000000000000110008 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000110007 /* SettingsView.swift */; };
 		B10000000000000000000002 /* InsightsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* InsightsView.swift */; };
 		A100000000000000000000A2 /* VideoCompression.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000029 /* VideoCompression.swift */; };
 		A100000000000000000000A3 /* VideoCompressionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000002D /* VideoCompressionView.swift */; };
@@ -112,6 +113,7 @@
 		C10000000000000000110001 /* PhotoModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoModels.swift; sourceTree = "<group>"; };
 		C10000000000000000110003 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		C10000000000000000110005 /* SharedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedViews.swift; sourceTree = "<group>"; };
+		C10000000000000000110007 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		B10000000000000000000001 /* InsightsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightsView.swift; sourceTree = "<group>"; };
 		A10000000000000000000075 /* OrganizeShareButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrganizeShareButton.swift; sourceTree = "<group>"; };
 		A10000000000000000000071 /* FeedbackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackView.swift; sourceTree = "<group>"; };
@@ -198,6 +200,7 @@
 				C10000000000000000110001 /* PhotoModels.swift */,
 				C10000000000000000110003 /* Theme.swift */,
 				C10000000000000000110005 /* SharedViews.swift */,
+				C10000000000000000110007 /* SettingsView.swift */,
 				B10000000000000000000001 /* InsightsView.swift */,
 				A10000000000000000000075 /* OrganizeShareButton.swift */,
 				A10000000000000000000015 /* Assets.xcassets */,
@@ -386,6 +389,7 @@
 				C10000000000000000110002 /* PhotoModels.swift in Sources */,
 				C10000000000000000110004 /* Theme.swift in Sources */,
 				C10000000000000000110006 /* SharedViews.swift in Sources */,
+				C10000000000000000110008 /* SettingsView.swift in Sources */,
 				B10000000000000000000002 /* InsightsView.swift in Sources */,
 				A100000000000000000000A7 /* OrganizeShareButton.swift in Sources */,
 				A1000000000000000000002A /* TidyScanEngine.swift in Sources */,
