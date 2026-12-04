@@ -37,6 +37,7 @@
 		C10000000000000000110008 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000110007 /* SettingsView.swift */; };
 		C1000000000000000011000A /* PendingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000110009 /* PendingView.swift */; };
 		C1000000000000000011000C /* TimeGroupsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1000000000000000011000B /* TimeGroupsView.swift */; };
+		C1000000000000000011000E /* PhotoSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1000000000000000011000D /* PhotoSearchView.swift */; };
 		B10000000000000000000002 /* InsightsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* InsightsView.swift */; };
 		A100000000000000000000A2 /* VideoCompression.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000029 /* VideoCompression.swift */; };
 		A100000000000000000000A3 /* VideoCompressionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000002D /* VideoCompressionView.swift */; };
@@ -118,6 +119,7 @@
 		C10000000000000000110007 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		C10000000000000000110009 /* PendingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingView.swift; sourceTree = "<group>"; };
 		C1000000000000000011000B /* TimeGroupsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeGroupsView.swift; sourceTree = "<group>"; };
+		C1000000000000000011000D /* PhotoSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoSearchView.swift; sourceTree = "<group>"; };
 		B10000000000000000000001 /* InsightsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightsView.swift; sourceTree = "<group>"; };
 		A10000000000000000000075 /* OrganizeShareButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrganizeShareButton.swift; sourceTree = "<group>"; };
 		A10000000000000000000071 /* FeedbackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackView.swift; sourceTree = "<group>"; };
@@ -207,6 +209,7 @@
 				C10000000000000000110007 /* SettingsView.swift */,
 				C10000000000000000110009 /* PendingView.swift */,
 				C1000000000000000011000B /* TimeGroupsView.swift */,
+				C1000000000000000011000D /* PhotoSearchView.swift */,
 				B10000000000000000000001 /* InsightsView.swift */,
 				A10000000000000000000075 /* OrganizeShareButton.swift */,
 				A10000000000000000000015 /* Assets.xcassets */,
@@ -398,6 +401,7 @@
 				C10000000000000000110008 /* SettingsView.swift in Sources */,
 				C1000000000000000011000A /* PendingView.swift in Sources */,
 				C1000000000000000011000C /* TimeGroupsView.swift in Sources */,
+				C1000000000000000011000E /* PhotoSearchView.swift in Sources */,
 				B10000000000000000000002 /* InsightsView.swift in Sources */,
 				A100000000000000000000A7 /* OrganizeShareButton.swift in Sources */,
 				A1000000000000000000002A /* TidyScanEngine.swift in Sources */,
