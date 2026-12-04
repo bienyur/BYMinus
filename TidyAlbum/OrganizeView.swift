@@ -545,9 +545,7 @@ private struct OrganizeDeletionReviewView: View {
             .background(.ultraThinMaterial)
         }
         .background(Color.tidyBackground.ignoresSafeArea())
-        .sheet(item: $selectedPhoto) { photo in
-            PhotoDetailView(photo: photo)
-        }
+        .fullScreenMediaPreview(item: $selectedPhoto)
     }
 }
 

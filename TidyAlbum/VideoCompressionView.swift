@@ -55,7 +55,7 @@ struct VideoCompressionView: View {
                 sizes: $sizes
             )
         }
-        .sheet(item: $preview) { photo in VideoPreviewView(photo: photo) }
+        .fullScreenMediaPreview(item: $preview)
         .task(id: revision) { await loadCatalog() }
         .onChange(of: scenePhase) { phase in
             if phase == .active, selection == nil { refreshAccess() }
@@ -377,7 +377,7 @@ private struct CompressionSettingsView: View {
         }
         .tint(Color.tidyAccent)
         .interactiveDismissDisabled(work != nil)
-        .sheet(item: $preview) { photo in VideoPreviewView(photo: photo) }
+        .fullScreenMediaPreview(item: $preview)
         .onChange(of: scenePhase) { phase in
             guard phase == .active else { return }
             authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)

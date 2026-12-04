@@ -2,11 +2,13 @@ import SwiftUI
 
 @main
 struct MinusApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var purchaseStore = PurchaseStore()
     @StateObject private var remoteConfig = RemoteConfigStore()
     @StateObject private var accountStore = AccountStore()
     /// 反馈会话放在 App 级别：设置页入口要显示新回复红点，反馈页也要用同一份数据
     @StateObject private var feedbackStore = FeedbackStore()
+    @StateObject private var reminders = OrganizeReminderStore()
     @State private var didInitializeUserServices = false
     @AppStorage(AppLanguage.storageKey) private var appLanguage = AppLanguage.system.rawValue
 
@@ -19,7 +21,14 @@ struct MinusApp: App {
                 .environmentObject(remoteConfig)
                 .environmentObject(accountStore)
                 .environmentObject(feedbackStore)
+                .environmentObject(reminders)
                 .environment(\.locale, selectedLocale)
+                .task(id: scenePhase) {
+                    if scenePhase == .active { reminders.refresh() }
+                }
+                .onChange(of: appLanguage) { _ in
+                    reminders.refresh()
+                }
                 .task {
                     AnalyticsReporter.shared.track(.appOpen(launchSource: "cold_start"))
                     // 先等系统确认网络通路可用，再读取远程配置。

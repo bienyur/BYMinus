@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 首页：顶部日期与品牌名，接着是进度看板，再是合集轮播大图（点开进整理页），往下是分组磁贴和相册管理
+/// 首页：顶部是品牌名和搜索，接着是进度看板、合集轮播、分组磁贴和相册管理
 struct HomeView: View {
     @EnvironmentObject private var purchaseStore: PurchaseStore
     @EnvironmentObject private var remoteConfig: RemoteConfigStore
@@ -114,25 +114,17 @@ struct HomeView: View {
         }
     }
 
-    /// 日期小字压在品牌名上方，像一份当天的整理清单；右边是搜索
     private var titleRow: some View {
-        HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 1) {
-                // 模板交给系统按语言排版：中文“10月27日 星期二”，英文“Tuesday, October 27”
-                Text(L10n.date(Date(), template: "MMMMdEEEE"))
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.tidyMuted)
-
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text("Minus")
-                        .font(.system(size: 34, weight: .heavy, design: .rounded))
-                        .tracking(-0.8)
-                        .foregroundStyle(Color.tidyInk)
-                    // 品牌色小圆点当句号，呼应“做减法”
-                    Circle()
-                        .fill(Color.tidyAccent)
-                        .frame(width: 8, height: 8)
-                }
+        HStack {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text("Minus")
+                    .font(.system(size: 34, weight: .heavy, design: .rounded))
+                    .tracking(-0.8)
+                    .foregroundStyle(Color.tidyInk)
+                // 品牌色小圆点当句号，呼应“做减法”
+                Circle()
+                    .fill(Color.tidyAccent)
+                    .frame(width: 8, height: 8)
             }
 
             Spacer()

@@ -71,6 +71,8 @@ struct SettingsView: View {
                     }
                 }
 
+                NotificationSettingsSection()
+
                 Section {
                     Picker(selection: $photoListLimit) {
                         ForEach(PhotoListLimit.options, id: \.self) { value in
@@ -214,5 +216,65 @@ struct SettingsView: View {
             }
 #endif
         }
+    }
+}
+
+private struct NotificationSettingsSection: View {
+    @EnvironmentObject private var reminders: OrganizeReminderStore
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(get: { reminders.isEnabled }, set: reminders.setEnabled)) {
+                Label("开启推送", systemImage: "bell")
+            }
+
+            Picker(selection: Binding(get: { reminders.frequency }, set: reminders.setFrequency)) {
+                ForEach(OrganizeReminderFrequency.allCases, id: \.self) { frequency in
+                    Text(LocalizedStringKey(frequency.titleKey)).tag(frequency)
+                }
+            } label: {
+                Label("整理提醒", systemImage: "calendar")
+            }
+            .pickerStyle(.menu)
+
+            if OrganizeReminderStore.showsPreview {
+                Button("试发整理提醒", action: reminders.startPreview)
+                    .disabled(!reminders.isEnabled)
+            }
+
+            switch reminders.status {
+            case .ready, .previewScheduled, .previewFailed:
+                EmptyView()
+            case .permissionRequired:
+                Button("允许通知") { reminders.refresh(requestPermission: true) }
+            case .systemDisabled:
+                Button("前往设置") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        openURL(url)
+                    }
+                }
+            case .failed:
+                Button("重试") { reminders.refresh(requestPermission: true) }
+            }
+        } header: {
+            Text("推送设置")
+        } footer: {
+            switch reminders.status {
+            case .systemDisabled:
+                Text("请在系统设置中允许通知，以接收整理提醒。")
+            case .failed:
+                Text("暂时无法安排整理提醒，请重试。")
+            case .previewScheduled:
+                Text("已安排试发。锁屏或退出 App 后查看通知。")
+            case .previewFailed:
+                Text("试发失败，请再试一次。")
+            case .ready where OrganizeReminderStore.showsPreview:
+                Text("每 10 秒试发一条，共 6 条。")
+            default:
+                EmptyView()
+            }
+        }
+        .disabled(reminders.isUpdating)
     }
 }

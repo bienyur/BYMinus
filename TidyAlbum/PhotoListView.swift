@@ -1,81 +1,5 @@
-import Photos
 import SwiftUI
 import UIKit
-
-struct PhotoDetailView: View {
-    let photo: PhotoItem
-    @Environment(\.dismiss) private var dismiss
-    @State private var fullImage: UIImage?
-
-    init(photo: PhotoItem) {
-        self.photo = photo
-        _fullImage = State(initialValue: photo.image)
-    }
-
-    var body: some View {
-        Group {
-            if photo.isVideo {
-                VideoPreviewView(photo: photo)
-            } else {
-                imagePreview
-            }
-        }
-    }
-
-    private var imagePreview: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.black.ignoresSafeArea()
-            if let fullImage {
-                Image(uiImage: fullImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.horizontal, 16)
-            } else {
-                ProgressView()
-                    .tint(.white)
-            }
-
-            Button { dismiss() } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(.black.opacity(0.40), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 12)
-            .padding(.trailing, 16)
-        }
-        .presentationDragIndicator(.visible)
-        .task { await loadFullResolutionImage() }
-    }
-
-    private func loadFullResolutionImage() async {
-        guard let identifier = photo.assetIdentifier else { return }
-        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
-        guard let asset = assets.firstObject else { return }
-
-        let image: UIImage? = await withCheckedContinuation { continuation in
-            let options = PHImageRequestOptions()
-            options.deliveryMode = .highQualityFormat
-            options.resizeMode = .none
-            options.isNetworkAccessAllowed = true
-            PHImageManager.default().requestImage(
-                for: asset,
-                targetSize: PHImageManagerMaximumSize,
-                contentMode: .aspectFit,
-                options: options
-            ) { image, _ in
-                continuation.resume(returning: image)
-            }
-        }
-
-        if let image {
-            fullImage = image
-        }
-    }
-}
 
 /// 通用图片列表：任何一批照片都能用它浏览、勾选、放大整理
 struct PhotoListView: View {
@@ -145,6 +69,8 @@ struct PhotoListView: View {
     }
 
     var body: some View {
+        let displayedPhotos = visiblePhotos
+
         VStack(spacing: 0) {
             listHeader
 
@@ -182,12 +108,12 @@ struct PhotoListView: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVGrid(columns: columns, spacing: 6) {
-                    ForEach(Array(visiblePhotos.enumerated()), id: \.element.id) { index, photo in
+                    ForEach(Array(displayedPhotos.enumerated()), id: \.element.id) { index, photo in
                         PhotoListCell(
                             photo: photo,
                             isSelected: selectedPhotoIDs.contains(photo.id),
                             isRecommended: allowsDuplicateRecommendation && photo.id == recommendedPhotoID,
-                            onOpen: { reviewStart = GroupReviewStart(id: index) },
+                            onOpen: { reviewStart = GroupReviewStart(photos: displayedPhotos, index: index) },
                             onToggleSelection: { toggleSelection(for: photo) }
                         )
                         .id(photo.id)
@@ -199,7 +125,7 @@ struct PhotoListView: View {
             }
             .background(Color.tidyBackground)
             .overlay {
-                if visiblePhotos.isEmpty {
+                if displayedPhotos.isEmpty {
                     TidyEmptyStateView(
                         title: mediaFilter.emptyTitle,
                         systemImage: mediaFilter == .videos ? "video.slash" : "photo"
@@ -217,8 +143,7 @@ struct PhotoListView: View {
         }
         .fullScreenCover(item: $reviewStart) { start in
             GroupReviewView(
-                photos: visiblePhotos,
-                startIndex: start.id,
+                start: start,
                 selectedPhotoIDs: $selectedPhotoIDs,
                 onClose: { reviewStart = nil }
             )
@@ -470,11 +395,6 @@ private struct PhotoListCell: View {
             }
         }
     }
-}
-
-/// 全屏整理的起始位置，包一层 Identifiable 方便直接绑定 fullScreenCover
-private struct GroupReviewStart: Identifiable {
-    let id: Int
 }
 
 /// 单组最多加载多少张照片。设置页可改，默认 300

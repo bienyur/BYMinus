@@ -1,4 +1,4 @@
-import AVKit
+import AVFoundation
 import Combine
 import CoreTransferable
 import Photos
@@ -611,58 +611,5 @@ struct OrganizeVideoBar: View {
         }
         .buttonStyle(SwipePressStyle())
         .accessibilityLabel(isMuted ? L10n.text("取消静音") : L10n.text("静音"))
-    }
-}
-
-struct VideoPreviewView: View {
-    let photo: PhotoItem
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var playback = VideoPlaybackModel()
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if let error = playback.errorMessage {
-                VStack(spacing: 18) {
-                    Image(systemName: "video.slash").font(.largeTitle)
-                    Text(error).multilineTextAlignment(.center)
-                    Button("重试") { playback.load(photo) }
-                        .buttonStyle(.bordered)
-                }
-                .foregroundStyle(.white)
-                .padding(24)
-            } else if let player = playback.player {
-                VideoPlayer(player: player)
-            } else {
-                VStack(spacing: 14) {
-                    ProgressView().tint(.white)
-                    Text(
-                        playback.progress > 0
-                            ? L10n.format("正在从 iCloud 加载视频… %lld%%", Int(playback.progress * 100))
-                            : L10n.text("正在加载视频…")
-                    )
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.8))
-                }
-            }
-        }
-        .safeAreaInset(edge: .top) {
-            HStack {
-                Label(photo.durationText, systemImage: "video.fill")
-                Spacer()
-                Button("关闭") { dismiss() }
-                    .buttonStyle(.bordered)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 8)
-            .background(.black)
-        }
-        .task(id: photo.id) { playback.load(photo) }
-        .onDisappear { playback.stop() }
-        .onChange(of: scenePhase) { phase in
-            if phase != .active { playback.pause() }
-        }
     }
 }

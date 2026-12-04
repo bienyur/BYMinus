@@ -61,7 +61,7 @@ final class MotionPhotoPlaybackModel: ObservableObject {
                     guard let self, self.generation == token, self.isHolding, !cancelled, !degraded else { return }
                     self.requestID = nil
                     self.livePhoto = livePhoto
-                    if livePhoto == nil { self.errorMessage = L10n.text("实况照片加载失败，松手后长按重试。") }
+                    if livePhoto == nil { self.errorMessage = L10n.text("实况照片加载失败。") }
                 }
             }
         } else {
@@ -75,7 +75,7 @@ final class MotionPhotoPlaybackModel: ObservableObject {
                     guard let self, self.generation == token, self.isHolding, !cancelled else { return }
                     self.requestID = nil
                     guard let data else {
-                        self.errorMessage = L10n.text("动图加载失败，松手后长按重试。")
+                        self.errorMessage = L10n.text("动图加载失败。")
                         return
                     }
                     self.prepareAnimation(data, token: token)
@@ -132,7 +132,7 @@ final class MotionPhotoPlaybackModel: ObservableObject {
     }
 
     func reportDecodeFailure() {
-        errorMessage = L10n.text("动图暂时无法播放，松手后长按重试。")
+        errorMessage = L10n.text("动图暂时无法播放。")
         animatedSource = nil
     }
 }
@@ -206,7 +206,8 @@ private struct LivePhotoSurface: UIViewRepresentable {
         view.startPlayback(with: .full)
     }
 
-    static func dismantleUIView(_ view: PHLivePhotoView, coordinator: ()) {
+    static func dismantleUIView(_ view: PHLivePhotoView, coordinator: Coordinator) {
+        coordinator.onPlaybackEnded = nil
         view.stopPlayback()
         view.livePhoto = nil
     }

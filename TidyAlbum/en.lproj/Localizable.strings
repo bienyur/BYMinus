@@ -278,6 +278,20 @@
 
 /* Settings */
 "设置" = "Settings";
+"推送设置" = "Notifications";
+"开启推送" = "Enable Notifications";
+"整理提醒" = "Photo Cleanup Reminder";
+"每周" = "Weekly";
+"每半个月" = "Every 15 Days";
+"每月" = "Monthly";
+"允许通知" = "Allow Notifications";
+"请在系统设置中允许通知，以接收整理提醒。" = "Allow notifications in Settings to receive photo cleanup reminders.";
+"暂时无法安排整理提醒，请重试。" = "Couldn't schedule the reminder. Please try again.";
+"抽一点时间，整理一下相册吧。" = "Take a moment to tidy up your photo library.";
+"试发整理提醒" = "Test Cleanup Reminder";
+"每 10 秒试发一条，共 6 条。" = "Send 6 test reminders, one every 10 seconds.";
+"已安排试发。锁屏或退出 App 后查看通知。" = "Test reminders scheduled. Lock your phone or leave the app to see them.";
+"试发失败，请再试一次。" = "Couldn't send test reminders. Please try again.";
 "已解锁" = "Unlocked";
 "查看方案" = "View Plans";
 "用户编号" = "User ID";
@@ -497,10 +511,10 @@
 "%@，总计 %@" = "%@, total %@";
 "，" = ", ";
 "无法读取动态内容，请检查照片访问范围。" = "Unable to read motion content. Check your Photos access selection.";
-"实况照片加载失败，松手后长按重试。" = "Unable to load the Live Photo. Release, then touch and hold to try again.";
-"动图加载失败，松手后长按重试。" = "Unable to load the animated image. Release, then touch and hold to try again.";
+"实况照片加载失败。" = "Unable to load the Live Photo.";
+"动图加载失败。" = "Unable to load the animated image.";
 "这张图片没有可播放的动态内容。" = "This image has no playable motion content.";
-"动图暂时无法播放，松手后长按重试。" = "The animated image cannot play right now. Release, then touch and hold to retry.";
+"动图暂时无法播放。" = "The animated image cannot play right now.";
 "无法读取视频，请检查照片访问范围。" = "Unable to read the video. Check your Photos access selection.";
 "视频加载失败，请检查网络后重试。" = "Unable to load the video. Check your connection and try again.";
 "视频暂时无法播放，请重试。" = "The video cannot play right now. Please try again.";

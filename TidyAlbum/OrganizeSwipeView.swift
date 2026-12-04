@@ -1,4 +1,3 @@
-import Photos
 import SwiftUI
 import UIKit
 
@@ -255,9 +254,7 @@ struct FullScreenSwipeView: View {
             }
         }
         .background(Color.tidyBackground.ignoresSafeArea())
-        .fullScreenCover(item: $photoForPreview) { photo in
-            OrganizeMediaPreview(photo: photo)
-        }
+        .fullScreenMediaPreview(item: $photoForPreview)
         .sheet(item: $photoInfo.presented) { info in
             OrganizePhotoInfoSheet(info: info)
         }
@@ -836,9 +833,11 @@ struct FullScreenSwipeView: View {
     }
 
     private func organizingGesture(threshold: CGFloat, photo: PhotoItem) -> AnyGesture<Void> {
-        let swipeOrTap = dragGesture(threshold: threshold)
-            .exclusively(before: TapGesture().onEnded { openPreview(photo) })
-        guard photo.motionKind != .none else { return AnyGesture(swipeOrTap.map { _ in () }) }
+        let swipe = dragGesture(threshold: threshold)
+        let tap = TapGesture().onEnded { openPreview(photo) }
+        guard photo.motionKind != .none else {
+            return AnyGesture(swipe.exclusively(before: tap).map { _ in () })
+        }
 
         // 长按成功后由零距离拖动维持到松手；普通滑动超过 10pt 时长按失败，交回原来的整理手势。
         // 用互斥手势避免“先长按播放，再移动松手”意外触发删除。
@@ -847,7 +846,7 @@ struct FullScreenSwipeView: View {
             .updating($isHoldingMotion) { value, state, _ in
                 if case .second(true, _) = value { state = true }
             }
-        return AnyGesture(hold.exclusively(before: swipeOrTap).map { _ in () })
+        return AnyGesture(tap.exclusively(before: hold.exclusively(before: swipe)).map { _ in () })
     }
 
     private func dragGesture(threshold: CGFloat) -> some Gesture {
@@ -1037,7 +1036,14 @@ struct FullScreenSwipeView: View {
     }
 }
 
-/// 分组内的全屏整理：左右滑或按钮标记删除/保留，标记结果回到网格里继续用
+/// 打开整理页时固定当前列表的顺序和起点。
+struct GroupReviewStart: Identifiable {
+    let id = UUID()
+    let photos: [PhotoItem]
+    let index: Int
+}
+
+/// 从列表打开的全屏整理。调用方决定如何应用删除和保留标记。
 struct GroupReviewView: View {
     let photos: [PhotoItem]
     @Binding var selectedPhotoIDs: Set<String>
@@ -1050,15 +1056,14 @@ struct GroupReviewView: View {
     @State private var history: [(id: String, wasSelected: Bool)] = []
 
     init(
-        photos: [PhotoItem],
-        startIndex: Int,
+        start: GroupReviewStart,
         selectedPhotoIDs: Binding<Set<String>>,
         onClose: @escaping () -> Void
     ) {
-        self.photos = photos
+        photos = start.photos
         _selectedPhotoIDs = selectedPhotoIDs
         self.onClose = onClose
-        _index = State(initialValue: startIndex)
+        _index = State(initialValue: start.index)
     }
 
     private var currentPhoto: PhotoItem? {
@@ -1094,11 +1099,14 @@ struct GroupReviewView: View {
             onDelete: { advance(markDelete: true, exitDirection: $0) },
             onKeep: { advance(markDelete: false, exitDirection: $0) },
             onUndo: undoLast,
-            onClose: onClose
+            onClose: {
+                guard !isAnimatingOut else { return }
+                onClose()
+            }
         )
     }
 
-    /// 分组里的删除只是打标记，回到网格后仍由“加入待删除”统一生效
+    /// 更新这次整理的标记，并记下原先的状态供撤回。
     private func advance(markDelete: Bool, exitDirection: SwipeDirection) {
         guard !isAnimatingOut, let photo = currentPhoto else { return }
         isAnimatingOut = true
@@ -1144,163 +1152,6 @@ struct GroupReviewView: View {
     }
 }
 
-private struct OrganizeMediaPreview: View {
-    let photo: PhotoItem
-
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("minus.organize.videoMuted") private var isVideoMuted = true
-    @StateObject private var playback = VideoPlaybackModel()
-
-    private var showsPlayer: Bool {
-        photo.isVideo && playback.player != nil && playback.errorMessage == nil
-    }
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            if photo.isVideo, !showsPlayer {
-                FullScreenArtwork(photo: photo)
-                InlineVideoContent(playback: playback, onRetry: loadVideo)
-            } else {
-                ZoomableMediaPreview(aspectRatio: photo.displayAspectRatio) {
-                    if photo.isVideo {
-                        InlineVideoContent(playback: playback)
-                    } else {
-                        FullScreenArtwork(photo: photo, loadsZoomDetail: true)
-                    }
-                }
-                .ignoresSafeArea()
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            Button { dismiss() } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .background(.black.opacity(0.72), in: Circle())
-                    .overlay(Circle().strokeBorder(.white.opacity(0.18)))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L10n.text("关闭"))
-            .padding(16)
-        }
-        .overlay(alignment: .bottom) {
-            if showsPlayer {
-                InlineVideoControls(
-                    playback: playback,
-                    fallbackDuration: photo.duration,
-                    isMuted: isVideoMuted,
-                    onTogglePlayback: playback.togglePlayback,
-                    onToggleMute: {
-                        isVideoMuted.toggle()
-                        playback.setMuted(isVideoMuted)
-                    }
-                )
-                .frame(maxWidth: 560)
-                .padding(16)
-            }
-        }
-        .statusBarHidden(true)
-        .task(id: photo.id) {
-            if photo.isVideo { loadVideo() }
-        }
-        .onChange(of: scenePhase) { phase in
-            if phase != .active { playback.pause() }
-        }
-        .onDisappear { playback.stop() }
-    }
-
-    private func loadVideo() {
-        playback.load(photo, muted: isVideoMuted)
-    }
-}
-
-/// 预览自己的缩放和拖动状态随全屏页面销毁。
-private struct ZoomableMediaPreview<Content: View>: View {
-    let aspectRatio: CGFloat?
-    @ViewBuilder var content: Content
-
-    @State private var scale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @GestureState private var pinchScale: CGFloat = 1
-    @GestureState private var dragTranslation: CGSize = .zero
-
-    var body: some View {
-        GeometryReader { proxy in
-            let viewport = proxy.size
-            let mediaSize = fittedSize(in: viewport)
-            let zoom = clampedScale(scale * pinchScale)
-            let pan = clampedOffset(translated(by: dragTranslation), at: zoom, mediaSize: mediaSize, viewport: viewport)
-
-            ZStack {
-                Color.clear
-                content
-                    .frame(width: mediaSize.width, height: mediaSize.height)
-                    .scaleEffect(zoom)
-                    .offset(pan)
-            }
-            .frame(width: viewport.width, height: viewport.height)
-            .clipped()
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                    setScale(scale > 1 ? 1 : 2, mediaSize: mediaSize, viewport: viewport)
-                }
-            }
-            .simultaneousGesture(
-                MagnificationGesture(minimumScaleDelta: 0.01)
-                    .updating($pinchScale) { value, state, _ in state = value }
-                    .onEnded { setScale(scale * $0, mediaSize: mediaSize, viewport: viewport) }
-            )
-            .simultaneousGesture(scale > 1 ? panGesture(mediaSize: mediaSize, viewport: viewport) : nil)
-            .accessibilityZoomAction { action in
-                let factor: CGFloat = action.direction == .zoomIn ? 2 : 0.5
-                setScale(scale * factor, mediaSize: mediaSize, viewport: viewport)
-            }
-        }
-    }
-
-    private func fittedSize(in viewport: CGSize) -> CGSize {
-        guard let aspectRatio else { return viewport }
-        let width = min(viewport.width, viewport.height * aspectRatio)
-        return CGSize(width: width, height: width / aspectRatio)
-    }
-
-    private func panGesture(mediaSize: CGSize, viewport: CGSize) -> some Gesture {
-        DragGesture()
-            .updating($dragTranslation) { value, state, _ in state = value.translation }
-            .onEnded { value in
-                offset = clampedOffset(translated(by: value.translation), at: scale, mediaSize: mediaSize, viewport: viewport)
-            }
-    }
-
-    private func setScale(_ newScale: CGFloat, mediaSize: CGSize, viewport: CGSize) {
-        scale = clampedScale(newScale)
-        offset = clampedOffset(offset, at: scale, mediaSize: mediaSize, viewport: viewport)
-    }
-
-    private func clampedScale(_ value: CGFloat) -> CGFloat {
-        min(max(value, 1), 5)
-    }
-
-    private func translated(by translation: CGSize) -> CGSize {
-        CGSize(width: offset.width + translation.width, height: offset.height + translation.height)
-    }
-
-    private func clampedOffset(_ offset: CGSize, at scale: CGFloat, mediaSize: CGSize, viewport: CGSize) -> CGSize {
-        let horizontalLimit = max((mediaSize.width * scale - viewport.width) / 2, 0)
-        let verticalLimit = max((mediaSize.height * scale - viewport.height) / 2, 0)
-        return CGSize(
-            width: min(max(offset.width, -horizontalLimit), horizontalLimit),
-            height: min(max(offset.height, -verticalLimit), verticalLimit)
-        )
-    }
-}
-
 private extension View {
     /// 按给定比例收成 aspectFit 后的大小；比例未知就保持铺满，不去猜内容的固有尺寸
     @ViewBuilder
@@ -1310,72 +1161,6 @@ private extension View {
         } else {
             self
         }
-    }
-}
-
-private struct FullScreenArtwork: View {
-    let photo: PhotoItem
-    var loadsZoomDetail = false
-
-    @State private var loadedImage: UIImage?
-    @State private var imageRequestID: PHImageRequestID?
-
-    var body: some View {
-        Group {
-            if let image = loadedImage ?? photo.image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-            } else {
-                if photo.isVideo, photo.assetIdentifier == nil {
-                    Image(systemName: "video.fill")
-                        .font(.largeTitle)
-                        .foregroundStyle(.white.opacity(0.6))
-                } else {
-                    ProgressView().tint(.white)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: photo.id) { requestImageIfNeeded() }
-        .onDisappear(perform: cancelRequest)
-    }
-
-    private func requestImageIfNeeded() {
-        cancelRequest()
-        loadedImage = nil
-
-        guard (photo.image == nil || loadsZoomDetail),
-              let identifier = photo.assetIdentifier else { return }
-
-        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
-        guard let asset = assets.firstObject else { return }
-
-        let options = PHImageRequestOptions()
-        // 预览先显示缩略图，再取适合放大查看的版本。
-        options.deliveryMode = .opportunistic
-        options.resizeMode = loadsZoomDetail ? .exact : .fast
-        options.isNetworkAccessAllowed = true
-        let maximumDimension: CGFloat = loadsZoomDetail ? 4_096 : 1_600
-        imageRequestID = PHImageManager.default().requestImage(
-            for: asset,
-            targetSize: CGSize(width: maximumDimension, height: maximumDimension),
-            contentMode: .aspectFit,
-            options: options
-        ) { image, info in
-            guard let image,
-                  (info?[PHImageCancelledKey] as? Bool) != true,
-                  photo.image == nil || (info?[PHImageResultIsDegradedKey] as? Bool) != true else { return }
-            DispatchQueue.main.async {
-                loadedImage = image
-            }
-        }
-    }
-
-    private func cancelRequest() {
-        guard let imageRequestID else { return }
-        PHImageManager.default().cancelImageRequest(imageRequestID)
-        self.imageRequestID = nil
     }
 }
 

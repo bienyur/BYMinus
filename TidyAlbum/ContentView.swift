@@ -22,7 +22,8 @@ struct ContentView: View {
     @State private var pendingPhotos: [PhotoItem] = []
     @State private var keptCount = 0
     @State private var reviewedCount = 0
-    @State private var selectedPhoto: PhotoItem?
+    @State private var pendingReviewStart: GroupReviewStart?
+    @State private var pendingReviewSelectedIDs: Set<String> = []
     /// 首页点开的分类，进去才看得到这一类下面的具体方案
     @State private var selectedCategoryID: String?
     @State private var selectedGroup: PhotoGroup?
@@ -89,8 +90,12 @@ struct ContentView: View {
         .background(Color.tidyBackground.ignoresSafeArea(.all))
         .animation(.easeInOut(duration: 0.2), value: toastMessage)
         .animation(.spring(response: 0.4, dampingFraction: 0.78), value: showReviewRewardPrompt)
-        .sheet(item: $selectedPhoto, onDismiss: openRequestedDailyBlindBox) { photo in
-            PhotoDetailView(photo: photo)
+        .fullScreenCover(item: $pendingReviewStart, onDismiss: openRequestedDailyBlindBox) { start in
+            GroupReviewView(
+                start: start,
+                selectedPhotoIDs: $pendingReviewSelectedIDs,
+                onClose: { finishPendingReview(start) }
+            )
         }
         .sheet(isPresented: $showSettings, onDismiss: openRequestedDailyBlindBox) {
             SettingsView {
@@ -709,7 +714,7 @@ struct ContentView: View {
         }
 
         // 有整理或弹窗正在进行时，等它收起后走这条入口。
-        guard !isOrganizePresented, !isPhotoDetailFlowOpen, selectedPhoto == nil,
+        guard !isOrganizePresented, !isPhotoDetailFlowOpen, pendingReviewStart == nil,
               !showSettings, !showPaywall, !showVideoCompression, !showProgressDetail,
               !showImportPicker, !showReviewRewardPrompt else { return }
 
@@ -865,13 +870,36 @@ struct ContentView: View {
             pendingPhotos: $pendingPhotos,
             totalPendingCount: photoLibrary.pendingCount,
             onConfirmDelete: deletePendingPhotos,
-            onRestore: { photo in
-                pendingPhotos.removeAll { $0.id == photo.id }
-                inbox.insert(photo, at: 0)
-                photoLibrary.undoDecision(for: photo)
-            },
-            onOpenPhoto: { selectedPhoto = $0 }
+            onRestore: { restorePendingPhotos([$0]) },
+            onOpenPhoto: openPendingReview
         )
+    }
+
+    private func openPendingReview(_ photo: PhotoItem) {
+        guard let index = pendingPhotos.firstIndex(where: { $0.id == photo.id }) else { return }
+        pendingReviewSelectedIDs = Set(pendingPhotos.map(\.id))
+        pendingReviewStart = GroupReviewStart(photos: pendingPhotos, index: index)
+    }
+
+    private func finishPendingReview(_ start: GroupReviewStart) {
+        guard pendingReviewStart?.id == start.id else { return }
+        // 离开时才恢复选了保留的项目，整理过程中可以撤回决定。
+        let restored = start.photos.filter { !pendingReviewSelectedIDs.contains($0.id) }
+        pendingReviewStart = nil
+        pendingReviewSelectedIDs.removeAll()
+        restorePendingPhotos(restored)
+    }
+
+    private func restorePendingPhotos(_ photos: [PhotoItem]) {
+        let pendingIDs = Set(pendingPhotos.map(\.id))
+        let restored = photos.filter { pendingIDs.contains($0.id) }
+        guard !restored.isEmpty else { return }
+
+        let restoredIDs = Set(restored.map(\.id))
+        pendingPhotos.removeAll { restoredIDs.contains($0.id) }
+        inbox.removeAll { restoredIDs.contains($0.id) }
+        inbox.insert(contentsOf: restored, at: 0)
+        restored.forEach { photoLibrary.undoDecision(for: $0) }
     }
 
     @ViewBuilder
