@@ -35,6 +35,11 @@
 		A100000000000000000000A5 /* VideoCompressionEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000073 /* VideoCompressionEncoder.swift */; };
 		A100000000000000000000A6 /* OrganizeProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000074 /* OrganizeProgress.swift */; };
 		A100000000000000000000A7 /* OrganizeShareButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000075 /* OrganizeShareButton.swift */; };
+		A100000000000000000000A8 /* VideoCompressionComparisonView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000076 /* VideoCompressionComparisonView.swift */; };
+		A100000000000000000000A9 /* VideoCompressionQuota.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000077 /* VideoCompressionQuota.swift */; };
+		A100000000000000000000AA /* AppIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000078 /* AppIcon.swift */; };
+		A100000000000000000000AB /* AppIconStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000079 /* AppIconStore.swift */; };
+		A100000000000000000000AC /* AppIconPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007A /* AppIconPickerView.swift */; };
 		B10000000000000000000002 /* InsightsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* InsightsView.swift */; };
 		B20000000000000000000001 /* RevenueCat in Frameworks */ = {isa = PBXBuildFile; productRef = B20000000000000000000003 /* RevenueCat */; };
 		B20000000000000000000004 /* RevenueCatUI in Frameworks */ = {isa = PBXBuildFile; productRef = B20000000000000000000005 /* RevenueCatUI */; };
@@ -64,6 +69,8 @@
 		E47000000000000000000006 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = C10000000000000000000014 /* Localizable.strings */; };
 		E47000000000000000000007 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E47000000000000000000015 /* PrivacyInfo.xcprivacy */; };
 		E47000000000000000000008 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E47000000000000000000015 /* PrivacyInfo.xcprivacy */; };
+		F84000000000000000000001 /* DeletionQuota.swift in Sources */ = {isa = PBXBuildFile; fileRef = F84000000000000000000002 /* DeletionQuota.swift */; };
+		F84000000000000000000003 /* ReviewRequestGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F84000000000000000000004 /* ReviewRequestGate.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -121,6 +128,11 @@
 		A10000000000000000000073 /* VideoCompressionEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCompressionEncoder.swift; sourceTree = "<group>"; };
 		A10000000000000000000074 /* OrganizeProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrganizeProgress.swift; sourceTree = "<group>"; };
 		A10000000000000000000075 /* OrganizeShareButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrganizeShareButton.swift; sourceTree = "<group>"; };
+		A10000000000000000000076 /* VideoCompressionComparisonView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCompressionComparisonView.swift; sourceTree = "<group>"; };
+		A10000000000000000000077 /* VideoCompressionQuota.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCompressionQuota.swift; sourceTree = "<group>"; };
+		A10000000000000000000078 /* AppIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIcon.swift; sourceTree = "<group>"; };
+		A10000000000000000000079 /* AppIconStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIconStore.swift; sourceTree = "<group>"; };
+		A1000000000000000000007A /* AppIconPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIconPickerView.swift; sourceTree = "<group>"; };
 		B10000000000000000000001 /* InsightsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightsView.swift; sourceTree = "<group>"; };
 		C10000000000000000000011 /* AppLanguage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLanguage.swift; sourceTree = "<group>"; };
 		C10000000000000000000012 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -154,6 +166,8 @@
 		E47000000000000000000013 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		E47000000000000000000014 /* Minus.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Minus.entitlements; sourceTree = "<group>"; };
 		E47000000000000000000015 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		F84000000000000000000002 /* DeletionQuota.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeletionQuota.swift; sourceTree = "<group>"; };
+		F84000000000000000000004 /* ReviewRequestGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewRequestGate.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -208,6 +222,11 @@
 				A1000000000000000000002D /* VideoCompressionView.swift */,
 				A10000000000000000000072 /* VideoCompressionCatalog.swift */,
 				A10000000000000000000073 /* VideoCompressionEncoder.swift */,
+				A10000000000000000000076 /* VideoCompressionComparisonView.swift */,
+				A10000000000000000000077 /* VideoCompressionQuota.swift */,
+				A10000000000000000000078 /* AppIcon.swift */,
+				A10000000000000000000079 /* AppIconStore.swift */,
+				A1000000000000000000007A /* AppIconPickerView.swift */,
 				A1000000000000000000001F /* AnimatedImageSource.swift */,
 				A10000000000000000000021 /* MotionPhotoSupport.swift */,
 				A10000000000000000000022 /* TidyScanEngine.swift */,
@@ -229,6 +248,8 @@
 				C10000000000000000110011 /* AlbumViews.swift */,
 				C10000000000000000110013 /* HomeView.swift */,
 				C10000000000000000110015 /* OrganizeView.swift */,
+				F84000000000000000000002 /* DeletionQuota.swift */,
+				F84000000000000000000004 /* ReviewRequestGate.swift */,
 				C10000000000000000110017 /* OrganizeSwipeView.swift */,
 				D73B00000000000000000002 /* MediaPreviewView.swift */,
 				B10000000000000000000001 /* InsightsView.swift */,
@@ -392,6 +413,8 @@
 				C10000000000000000000001 /* AppLanguage.swift in Sources */,
 				A10000000000000000000001 /* MinusApp.swift in Sources */,
 				A10000000000000000000002 /* ContentView.swift in Sources */,
+				F84000000000000000000001 /* DeletionQuota.swift in Sources */,
+				F84000000000000000000003 /* ReviewRequestGate.swift in Sources */,
 				D8F4C20793035DA12A101001 /* OrganizePhotoInfo.swift in Sources */,
 				A10000000000000000000003 /* PhotoLibraryStore.swift in Sources */,
 				E47000000000000000000003 /* DailyBlindBoxWidgetSnapshot.swift in Sources */,
@@ -409,6 +432,11 @@
 				A100000000000000000000A3 /* VideoCompressionView.swift in Sources */,
 				A100000000000000000000A4 /* VideoCompressionCatalog.swift in Sources */,
 				A100000000000000000000A5 /* VideoCompressionEncoder.swift in Sources */,
+				A100000000000000000000A8 /* VideoCompressionComparisonView.swift in Sources */,
+				A100000000000000000000A9 /* VideoCompressionQuota.swift in Sources */,
+				A100000000000000000000AA /* AppIcon.swift in Sources */,
+				A100000000000000000000AB /* AppIconStore.swift in Sources */,
+				A100000000000000000000AC /* AppIconPickerView.swift in Sources */,
 				A1000000000000000000000E /* AnimatedImageSource.swift in Sources */,
 				A1000000000000000000000F /* MotionPhotoSupport.swift in Sources */,
 				A1000000000000000000002C /* OrganizeControls.swift in Sources */,
@@ -521,10 +549,12 @@
 		A10000000000000000000062 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconMint AppIconSunset AppIconGlacier AppIconAurora AppIconLava AppIconCosmos";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = TidyAlbum/Minus.entitlements;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 5;
 				DEVELOPMENT_TEAM = WSDX5V2E8G;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = TidyAlbum/Info.plist;
@@ -557,10 +587,12 @@
 		A10000000000000000000063 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconMint AppIconSunset AppIconGlacier AppIconAurora AppIconLava AppIconCosmos";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = TidyAlbum/Minus.entitlements;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 5;
 				DEVELOPMENT_TEAM = WSDX5V2E8G;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = TidyAlbum/Info.plist;

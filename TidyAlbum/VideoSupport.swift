@@ -110,6 +110,19 @@ final class VideoPlaybackModel: ObservableObject {
     private var shouldPlayWhenReady = false
     private var shouldMute = false
 
+    /// Plays the exact rendition used for compression without fetching another Photos version.
+    func load(_ asset: AVAsset, duration: TimeInterval, muted: Bool = false, autoplay: Bool = true) {
+        stop()
+        self.duration = duration.isFinite ? max(duration, 0) : 0
+        shouldPlayWhenReady = autoplay
+        shouldMute = muted
+        isMuted = muted
+        errorMessage = nil
+        progress = 0
+        generation = UUID()
+        prepare(AVPlayerItem(asset: asset))
+    }
+
     func load(_ photo: PhotoItem, muted: Bool = false, autoplay: Bool = true) {
         stop()
         activePhotoID = photo.id
@@ -339,74 +352,17 @@ struct InlineVideoControls: View {
     let isMuted: Bool
     let onTogglePlayback: () -> Void
     let onToggleMute: () -> Void
-    @State private var isSeeking = false
-    @State private var seekPosition = 0.0
-    @State private var resumeAfterSeeking = false
-
-    private var duration: Double {
-        playback.duration > 0 ? playback.duration : max(fallbackDuration, 0)
-    }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button(action: onTogglePlayback) {
-                Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 20, weight: .semibold))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(playback.isPlaying ? L10n.text("暂停视频") : L10n.text("播放视频"))
-
-            VStack(spacing: 2) {
-                Slider(
-                    value: Binding(
-                        get: { min(isSeeking ? seekPosition : playback.currentTime, max(duration, 0.1)) },
-                        set: { seekPosition = $0 }
-                    ),
-                    in: 0...max(duration, 0.1),
-                    onEditingChanged: { editing in
-                        if editing {
-                            resumeAfterSeeking = playback.isPlaying
-                            isSeeking = true
-                            playback.pause()
-                        } else {
-                            playback.seek(to: seekPosition, resume: resumeAfterSeeking)
-                            isSeeking = false
-                        }
-                    }
-                )
-                // 播放器没准备好之前拖了也没处可跳
-                .disabled(playback.player == nil || playback.duration <= 0)
-                .tint(Color.tidyAccent)
-                .accessibilityLabel("视频播放进度")
-
-                HStack {
-                    Text(VideoDuration.text(isSeeking ? seekPosition : playback.currentTime))
-                    Spacer()
-                    Text(VideoDuration.text(duration))
-                }
-                .font(.caption.monospacedDigit())
-            }
-
-            Button(action: onToggleMute) {
-                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isMuted ? L10n.text("取消静音") : L10n.text("静音"))
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 18))
-        .onAppear { seekPosition = playback.currentTime }
-        .onChange(of: playback.currentTime) { time in
-            // 只按住进度条而没有拖动时，也应停留在当前进度，而不是跳回开头。
-            if !isSeeking { seekPosition = time }
-        }
+        OrganizeVideoBar(
+            playback: playback,
+            photoID: playback.activePhotoID,
+            fallbackDuration: fallbackDuration,
+            isInCloud: false,
+            isMuted: isMuted,
+            onTogglePlayback: onTogglePlayback,
+            onToggleMute: onToggleMute
+        )
     }
 }
 
@@ -414,7 +370,7 @@ struct InlineVideoControls: View {
 /// 一条视频的所有状态都在这一条里表达，画面中间不再压大按钮，判断删留时能看清内容
 struct OrganizeVideoBar: View {
     @ObservedObject var playback: VideoPlaybackModel
-    let photoID: String
+    let photoID: String?
     /// 播放器还没准备好时先用图库给的时长
     let fallbackDuration: Double
     /// 原片只在 iCloud，点了才下载，不自动耗流量
@@ -429,9 +385,9 @@ struct OrganizeVideoBar: View {
 
     private var isActive: Bool { playback.activePhotoID == photoID }
     private var hasError: Bool { isActive && playback.errorMessage != nil }
-    private var hasPlayer: Bool { isActive && playback.player != nil && !hasError }
-    /// 已经开始加载但播放器还没出来，iCloud 视频这段时间就是在下载
-    private var isLoading: Bool { isActive && playback.player == nil && !hasError }
+    private var hasPlayer: Bool { isActive && playback.isReady && playback.player != nil && !hasError }
+    /// 下载和播放器准备阶段都保持加载状态。
+    private var isLoading: Bool { isActive && !playback.isReady && !hasError }
     /// 还没碰过的 iCloud 视频，主按钮显示下载
     private var awaitsDownload: Bool { !isActive && isInCloud }
 
@@ -603,9 +559,19 @@ struct OrganizeVideoBar: View {
     }
 
     private var muteButton: some View {
-        Button(action: onToggleMute) {
+        MediaMuteButton(isMuted: isMuted, action: onToggleMute)
+    }
+}
+
+struct MediaMuteButton: View {
+    let isMuted: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
             Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }

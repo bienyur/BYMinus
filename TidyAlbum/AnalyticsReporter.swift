@@ -22,9 +22,9 @@ enum AnalyticsEvent {
     /// 删除真正成功（照片已移入系统“最近删除”）。source：pending（待删除页）/ session（整理页或搜索的本次删除）
     case deleteConfirm(source: String, photoCount: Int, freedMB: Int)
     /// 删除时免费额度不够。source 同 deleteConfirm；
-    /// prompt：offer（弹出开会员 / 评分提示）/ paywall（评分奖励领过了，直接进付费页）
+    /// prompt：offer（奖励或升级提示）/ paywall（付费页）/ partial_delete（额度内部分删除确认）。
     case quotaExceeded(source: String, prompt: String)
-    /// 额度提示里的选择：upgrade（开会员）/ rate（去评分）/ dismiss（关掉）
+    /// 额度提示里的选择：upgrade / rate / dismiss / continue（继续整理）/ finish（结束整理）。
     case quotaPromptAction(action: String)
     /// 评分奖励额度到账
     case reviewRewardGranted

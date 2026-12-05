@@ -6,6 +6,7 @@ struct PendingView: View {
     let onConfirmDelete: () -> Void
     let onRestore: (PhotoItem) -> Void
     let onOpenPhoto: (PhotoItem) -> Void
+    var isDeleting = false
 
     private let columns = [
         GridItem(.flexible(minimum: 0), spacing: 12),
@@ -27,15 +28,21 @@ struct PendingView: View {
                     Spacer()
 
                     Button(action: onConfirmDelete) {
-                        Image(systemName: "trash.fill")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 48, height: 48)
-                            .background(Color.tidyDanger, in: Circle())
-                            .shadow(color: Color.tidyDanger.opacity(0.24), radius: 12, y: 6)
+                        Group {
+                            if isDeleting {
+                                ProgressView().tint(.white)
+                            } else {
+                                Image(systemName: "trash.fill")
+                            }
+                        }
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 48, height: 48)
+                        .background(Color.tidyDanger, in: Circle())
+                        .shadow(color: Color.tidyDanger.opacity(0.24), radius: 12, y: 6)
                     }
                     .buttonStyle(.plain)
-                    .disabled(pendingPhotos.isEmpty)
+                    .disabled(pendingPhotos.isEmpty || isDeleting)
                     .opacity(pendingPhotos.isEmpty ? 0.4 : 1)
                 }
 
@@ -70,6 +77,7 @@ struct PendingView: View {
                             .id(photo.id)
                         }
                     }
+                    .disabled(isDeleting)
                 }
             }
             .padding(.horizontal, 18)
@@ -116,6 +124,7 @@ struct PendingPhotoCell: View {
             .frame(maxWidth: .infinity)
             .aspectRatio(1, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .mediaPreviewSource(id: photo.id, cornerRadius: 18)
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(.plain)

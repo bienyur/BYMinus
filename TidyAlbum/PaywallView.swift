@@ -79,32 +79,32 @@ struct PaywallView: View {
     }
 
     private var hero: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(Color.tidyAccent.opacity(0.13))
-                    .frame(width: 90, height: 90)
-                Image(systemName: "sparkles.rectangle.stack.fill")
-                    .font(.system(size: 38, weight: .bold))
-                    .foregroundStyle(Color.tidyAccent)
-            }
-
+        VStack(spacing: 10) {
             Text(purchaseStore.isPro ? L10n.text("Minus Pro 已解锁") : L10n.text("无限整理你的相册"))
                 .font(.system(size: 30, weight: .heavy, design: .rounded))
                 .foregroundStyle(Color.tidyInk)
                 .multilineTextAlignment(.center)
 
-            Text("保留所有本机隐私能力，解锁不限数量与空间的确认删除。")
+            Text("解锁无限视频压缩，以及不限数量与空间的确认删除。全部在本机处理。")
                 .font(.subheadline)
                 .foregroundStyle(Color.tidyMuted)
                 .multilineTextAlignment(.center)
         }
-        .padding(.vertical, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
     }
 
     private var benefits: some View {
         VStack(spacing: 0) {
             benefitRow(symbol: "infinity", title: "无限整理", detail: "不受免费 20 张或 100 MB 限制")
+            Divider().overlay(Color.tidyHairline).padding(.leading, 54)
+            benefitRow(
+                symbol: "video.fill",
+                title: "无限视频压缩",
+                detail: L10n.format("免费版累计可压缩 %lld 条，会员不限条数", VideoCompressionQuota.freeLimit)
+            )
+            Divider().overlay(Color.tidyHairline).padding(.leading, 54)
+            benefitRow(symbol: "app.gift.fill", title: "会员专属图标", detail: "解锁极光专属外观")
             Divider().overlay(Color.tidyHairline).padding(.leading, 54)
             benefitRow(symbol: "square.stack.3d.up.fill", title: "全部智能分组", detail: "持续使用重复、截图、连拍与相似照片分析")
             Divider().overlay(Color.tidyHairline).padding(.leading, 54)

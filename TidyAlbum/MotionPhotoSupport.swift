@@ -17,6 +17,7 @@ final class MotionPhotoPlaybackModel: ObservableObject {
     private var requestID: PHImageRequestID?
     private var decodeTask: Task<Void, Never>?
     private var generation: UUID?
+    private let renderer = MotionPhotoRenderer()
 
     func beginPress(_ photo: PhotoItem) {
         guard photo.motionKind != .none else { return }
@@ -113,6 +114,7 @@ final class MotionPhotoPlaybackModel: ObservableObject {
     }
 
     func endPress() {
+        renderer.stop()
         isHolding = false
         isLatched = false
         generation = nil
@@ -124,6 +126,7 @@ final class MotionPhotoPlaybackModel: ObservableObject {
 
     func reset() {
         endPress()
+        renderer.reset()
         activePhotoID = nil
         livePhoto = nil
         animatedSource = nil
@@ -132,8 +135,69 @@ final class MotionPhotoPlaybackModel: ObservableObject {
     }
 
     func reportDecodeFailure() {
+        renderer.stop()
         errorMessage = L10n.text("动图暂时无法播放。")
         animatedSource = nil
+    }
+
+    fileprivate func attach(to container: UIView, isMuted: Bool) {
+        guard isHolding else { return }
+        renderer.attach(
+            to: container,
+            livePhoto: livePhoto,
+            animatedSource: animatedSource,
+            isMuted: isMuted,
+            onPlaybackEnded: { [weak self] in self?.livePlaybackDidEnd() },
+            onFailure: { [weak self] in self?.reportDecodeFailure() }
+        )
+    }
+
+    fileprivate func detach(from container: UIView) {
+        renderer.detach(from: container)
+    }
+}
+
+struct MotionPhotoPlaybackButton: View {
+    let photo: PhotoItem
+    @ObservedObject var playback: MotionPhotoPlaybackModel
+    var supportsLongPress = true
+    let action: () -> Void
+
+    private var isPlaying: Bool { playback.activePhotoID == photo.id && playback.isHolding }
+    private var hasError: Bool { playback.activePhotoID == photo.id && playback.errorMessage != nil }
+    private var isLoading: Bool {
+        isPlaying && playback.livePhoto == nil && playback.animatedSource == nil && !hasError
+    }
+
+    var body: some View {
+        Button {
+            if hasError { playback.endPress() }
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                Group {
+                    if isLoading {
+                        ProgressView().controlSize(.mini).tint(isPlaying ? Color.tidyOnAccent : .white)
+                    } else {
+                        Image(systemName: hasError ? "arrow.clockwise" : (photo.motionKind == .livePhoto ? "livephoto" : "photo.stack"))
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                }
+                .frame(width: 16, height: 16)
+                Text(L10n.text(hasError ? "重试" : isPlaying ? "停止" : photo.motionKind == .livePhoto ? "实况" : "动图"))
+                    .lineLimit(1)
+            }
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundStyle(isPlaying ? Color.tidyOnAccent : .white)
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .modifier(OrganizeChromeBackground(fill: isPlaying ? Color.tidyAccent : nil))
+            .contentShape(Capsule())
+            .animation(.easeInOut(duration: 0.18), value: isPlaying)
+        }
+        .buttonStyle(SwipePressStyle())
+        .accessibilityLabel(hasError ? L10n.text("重试") : isPlaying ? L10n.text("停止") : L10n.format("播放%@", photo.motionKind.title))
+        .accessibilityHint(supportsLongPress ? L10n.text("也可以长按照片播放") : "")
     }
 }
 
@@ -150,10 +214,8 @@ struct MotionPhotoContent: View {
                     .multilineTextAlignment(.center)
                     .padding(18)
                     .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 16))
-            } else if let livePhoto = playback.livePhoto {
-                LivePhotoSurface(livePhoto: livePhoto, isMuted: isMuted, onPlaybackEnded: playback.livePlaybackDidEnd)
-            } else if let source = playback.animatedSource {
-                AnimatedPhotoSurface(source: source, onFailure: playback.reportDecodeFailure)
+            } else if playback.livePhoto != nil || playback.animatedSource != nil {
+                MotionPhotoSurface(playback: playback, isMuted: isMuted)
             } else {
                 VStack(spacing: 10) {
                     ProgressView().tint(.white)
@@ -173,101 +235,154 @@ struct MotionPhotoContent: View {
     }
 }
 
-private struct LivePhotoSurface: UIViewRepresentable {
-    let livePhoto: PHLivePhoto
-    var isMuted = false
-    var onPlaybackEnded: (() -> Void)?
+/// 播放画面持续存在，媒体区域改变尺寸时保留当前帧和播放位置。
+private struct MotionPhotoSurface: UIViewRepresentable {
+    let playback: MotionPhotoPlaybackModel
+    let isMuted: Bool
 
-    final class Coordinator: NSObject, PHLivePhotoViewDelegate {
-        var onPlaybackEnded: (() -> Void)?
+    func makeCoordinator() -> MotionPhotoPlaybackModel { playback }
 
-        func livePhotoView(_ livePhotoView: PHLivePhotoView, didEndPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
-            onPlaybackEnded?()
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> PHLivePhotoView {
-        let view = PHLivePhotoView()
-        view.delegate = context.coordinator
-        view.contentMode = .scaleAspectFit
-        view.backgroundColor = .black
-        view.isUserInteractionEnabled = false
-        view.playbackGestureRecognizer.isEnabled = false
-        return view
-    }
-
-    func updateUIView(_ view: PHLivePhotoView, context: Context) {
-        context.coordinator.onPlaybackEnded = onPlaybackEnded
-        view.isMuted = isMuted
-        guard view.livePhoto !== livePhoto else { return }
-        view.livePhoto = livePhoto
-        view.startPlayback(with: .full)
-    }
-
-    static func dismantleUIView(_ view: PHLivePhotoView, coordinator: Coordinator) {
-        coordinator.onPlaybackEnded = nil
-        view.stopPlayback()
-        view.livePhoto = nil
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: PHLivePhotoView, context: Context) -> CGSize? {
-        proposal.replacingUnspecifiedDimensions()
-    }
-}
-
-private struct AnimatedPhotoSurface: UIViewRepresentable {
-    let source: AnimatedImageSource
-    let onFailure: () -> Void
-
-    final class ImageView: UIImageView {
-        private var playbackTask: Task<Void, Never>?
-        private var source: AnimatedImageSource?
-
-        func play(_ source: AnimatedImageSource, onFailure: @escaping () -> Void) {
-            guard self.source !== source else { return }
-            stop()
-            self.source = source
-            playbackTask = Task { @MainActor [weak self] in
-                var index = 0
-                while !Task.isCancelled {
-                    let started = Date.timeIntervalSinceReferenceDate
-                    let frame = await Task.detached(priority: .userInitiated) { source.frame(at: index) }.value
-                    guard !Task.isCancelled else { return }
-                    guard let frame else { onFailure(); return }
-                    self?.image = UIImage(cgImage: frame.image)
-                    let wait = max(0.001, frame.duration - (Date.timeIntervalSinceReferenceDate - started))
-                    do { try await Task.sleep(for: .seconds(wait)) } catch { return }
-                    index = (index + 1) % source.frameCount
-                }
-            }
-        }
-
-        func stop() {
-            playbackTask?.cancel()
-            playbackTask = nil
-            source = nil
-            image = nil
-        }
-    }
-
-    func makeUIView(context: Context) -> ImageView {
-        let view = ImageView()
-        view.contentMode = .scaleAspectFit
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
         view.backgroundColor = .black
         view.isUserInteractionEnabled = false
         view.clipsToBounds = true
         return view
     }
 
-    func updateUIView(_ view: ImageView, context: Context) {
-        view.play(source, onFailure: onFailure)
+    func updateUIView(_ view: UIView, context: Context) {
+        playback.attach(to: view, isMuted: isMuted)
     }
 
-    static func dismantleUIView(_ view: ImageView, coordinator: ()) { view.stop() }
+    static func dismantleUIView(_ view: UIView, coordinator: MotionPhotoPlaybackModel) {
+        coordinator.detach(from: view)
+    }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ImageView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions()
+    }
+}
+
+@MainActor
+private final class MotionPhotoRenderer: NSObject, PHLivePhotoViewDelegate {
+    private var liveView: PHLivePhotoView?
+    private var animatedView: AnimatedPhotoImageView?
+    private var hasStartedLivePlayback = false
+    private var onPlaybackEnded: (() -> Void)?
+
+    func attach(
+        to container: UIView,
+        livePhoto: PHLivePhoto?,
+        animatedSource: AnimatedImageSource?,
+        isMuted: Bool,
+        onPlaybackEnded: @escaping () -> Void,
+        onFailure: @escaping () -> Void
+    ) {
+        if let livePhoto {
+            let view: PHLivePhotoView
+            if let liveView {
+                view = liveView
+            } else {
+                view = PHLivePhotoView()
+                view.delegate = self
+                view.contentMode = .scaleAspectFit
+                view.backgroundColor = .black
+                view.isUserInteractionEnabled = false
+                view.playbackGestureRecognizer.isEnabled = false
+                liveView = view
+            }
+            self.onPlaybackEnded = onPlaybackEnded
+            view.isMuted = isMuted
+            embed(view, in: container)
+            if view.livePhoto !== livePhoto {
+                view.livePhoto = livePhoto
+                hasStartedLivePlayback = false
+            }
+            if !hasStartedLivePlayback {
+                hasStartedLivePlayback = true
+                view.startPlayback(with: .full)
+            }
+        } else if let animatedSource {
+            let view = animatedView ?? AnimatedPhotoImageView()
+            animatedView = view
+            embed(view, in: container)
+            view.play(animatedSource, onFailure: onFailure)
+        }
+    }
+
+    private func embed(_ view: UIView, in container: UIView) {
+        if view.superview !== container { container.addSubview(view) }
+        view.frame = container.bounds
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
+
+    func detach(from container: UIView) {
+        if liveView?.superview === container { liveView?.removeFromSuperview() }
+        if animatedView?.superview === container { animatedView?.removeFromSuperview() }
+    }
+
+    func stop() {
+        onPlaybackEnded = nil
+        hasStartedLivePlayback = false
+        liveView?.stopPlayback()
+        animatedView?.stop()
+    }
+
+    func reset() {
+        stop()
+        liveView?.delegate = nil
+        liveView?.livePhoto = nil
+        liveView?.removeFromSuperview()
+        liveView = nil
+        animatedView?.removeFromSuperview()
+        animatedView = nil
+    }
+
+    func livePhotoView(_ livePhotoView: PHLivePhotoView, didEndPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
+        onPlaybackEnded?()
+    }
+}
+
+@MainActor
+private final class AnimatedPhotoImageView: UIImageView {
+    private var playbackTask: Task<Void, Never>?
+    private var source: AnimatedImageSource?
+
+    init() {
+        super.init(frame: .zero)
+        contentMode = .scaleAspectFit
+        backgroundColor = .black
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit { playbackTask?.cancel() }
+
+    func play(_ source: AnimatedImageSource, onFailure: @escaping () -> Void) {
+        guard self.source !== source else { return }
+        stop()
+        self.source = source
+        playbackTask = Task { @MainActor [weak self] in
+            var index = 0
+            while !Task.isCancelled {
+                let started = Date.timeIntervalSinceReferenceDate
+                let frame = await Task.detached(priority: .userInitiated) { source.frame(at: index) }.value
+                guard !Task.isCancelled else { return }
+                guard let frame else { onFailure(); return }
+                self?.image = UIImage(cgImage: frame.image)
+                let wait = max(0.001, frame.duration - (Date.timeIntervalSinceReferenceDate - started))
+                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                index = (index + 1) % source.frameCount
+            }
+        }
+    }
+
+    func stop() {
+        playbackTask?.cancel()
+        playbackTask = nil
+        source = nil
+        image = nil
     }
 }

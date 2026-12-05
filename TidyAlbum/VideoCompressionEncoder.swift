@@ -51,7 +51,7 @@ enum VideoCompressionEncoder {
         options: VideoCompression.Options,
         metadata: [AVMetadataItem],
         progress: @MainActor (Double) -> Void
-    ) async throws {
+    ) async throws -> (originalSize: CGSize, compressedSize: CGSize) {
         try Task.checkCancellation()
         let duration = try await asset.load(.duration)
         let seconds = duration.seconds
@@ -179,6 +179,7 @@ enum VideoCompressionEncoder {
         if tracks.count > 1, try await output.loadTracks(withMediaType: .audio).isEmpty {
             throw VideoCompression.Failure.exportFailed
         }
+        return (sourceBounds.size, size)
     }
 
     private static func composition(

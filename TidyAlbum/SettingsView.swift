@@ -4,12 +4,14 @@ struct SettingsView: View {
     let onShowOnboarding: () -> Void
 
     @EnvironmentObject private var purchaseStore: PurchaseStore
+    @EnvironmentObject private var videoCompressionQuota: VideoCompressionQuota
     @EnvironmentObject private var remoteConfig: RemoteConfigStore
     @EnvironmentObject private var photoLibrary: PhotoLibraryStore
     @AppStorage(PhotoListLimit.key) private var photoListLimit = PhotoListLimit.defaultValue
     @AppStorage(AppLanguage.storageKey) private var appLanguage = AppLanguage.system.rawValue
     @State private var showsPaywall = false
     @State private var showsOrganizeGuide = false
+    @StateObject private var appIcons = AppIconStore()
 #if DEBUG
     /// 点过「重置评分状态」后在按钮右边提示一下，避免以为没点上
     @State private var didResetReviewState = false
@@ -59,6 +61,7 @@ struct SettingsView: View {
 #if DEBUG
                     Button(role: .destructive) {
                         photoLibrary.resetQuotaLedger()
+                        videoCompressionQuota.reset()
                     } label: {
                         Label("重置免费额度（调试）", systemImage: "arrow.counterclockwise.circle")
                     }
@@ -84,13 +87,33 @@ struct SettingsView: View {
                     Text("Minus Pro")
                 } footer: {
                     if remoteConfig.config.purchase.paywallEnabled {
-                        Text(L10n.format("免费版可累计确认删除 %@。实际价格以 App Store 为准。", FreeQuota.summaryText))
+                        Text(L10n.format("免费版可累计整理 %@，保留和删除均计入额度。实际价格以 App Store 为准。", FreeQuota.summaryText))
                     } else {
                         Text("当前版本不限量开放全部整理能力。")
                     }
                 }
 
                 NotificationSettingsSection()
+
+                Section("外观") {
+                    NavigationLink {
+                        AppIconPickerView()
+                            .environmentObject(appIcons)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(appIcons.current.previewAssetName)
+                                .resizable()
+                                .frame(width: 32, height: 32)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .accessibilityHidden(true)
+                            Text("App 图标")
+                            Spacer()
+                            Text(L10n.text(appIcons.current.titleKey))
+                                .font(.subheadline)
+                                .foregroundStyle(Color.tidyMuted)
+                        }
+                    }
+                }
 
                 Section {
                     Picker(selection: $photoListLimit) {
@@ -214,6 +237,7 @@ struct SettingsView: View {
             .navigationTitle(L10n.text("设置"))
             .navigationBarTitleDisplayMode(.inline)
             .task {
+                appIcons.refresh()
                 await photoLibrary.refreshCacheSize()
             }
             .fullScreenCover(isPresented: $showsPaywall) {

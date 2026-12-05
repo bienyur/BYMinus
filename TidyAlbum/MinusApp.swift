@@ -4,6 +4,7 @@ import SwiftUI
 struct MinusApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var purchaseStore = PurchaseStore()
+    @StateObject private var videoCompressionQuota = VideoCompressionQuota()
     @StateObject private var remoteConfig = RemoteConfigStore()
     @StateObject private var accountStore = AccountStore()
     /// 反馈会话放在 App 级别：设置页入口要显示新回复红点，反馈页也要用同一份数据
@@ -18,6 +19,7 @@ struct MinusApp: App {
                 // 石墨主题是深色，锁定深色才能让状态栏、弹窗、系统控件跟着走
                 .preferredColorScheme(.dark)
                 .environmentObject(purchaseStore)
+                .environmentObject(videoCompressionQuota)
                 .environmentObject(remoteConfig)
                 .environmentObject(accountStore)
                 .environmentObject(feedbackStore)

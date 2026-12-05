@@ -95,12 +95,12 @@ private enum PaywallMetadataKey {
     static let recommended = "recommended"
 }
 
-/// 免费版额度上限，累计超过任意一项就需要 Minus Pro。
+/// 免费版整理额度上限，保留与确认删除合计消耗张数和体积。
 enum FreeQuota {
     static let deletionCount = 20
     static let releasedBytes: Int64 = 100 * 1_024 * 1_024
 
-    /// 用户从评分入口跳转后可领取一次的额外免费额度。
+    /// 评分入口可领取一次的额外免费额度；已请求过评分时直接领取。
     static let reviewRewardDeletionCount = 50
     static let reviewRewardReleasedBytes: Int64 = 200 * 1_024 * 1_024
 

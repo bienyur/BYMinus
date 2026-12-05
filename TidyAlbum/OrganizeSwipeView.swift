@@ -35,7 +35,7 @@ private struct SwipeDragFeedback: Equatable {
 
 /// 整理页卡片浮层统一底色：深色毛玻璃 + 细描边，压在亮色照片上也读得清。
 /// 传 fill 时换成实心（比如实况播放中的高亮）
-private struct OrganizeChromeBackground: ViewModifier {
+struct OrganizeChromeBackground: ViewModifier {
     var fill: Color?
 
     func body(content: Content) -> some View {
@@ -62,9 +62,17 @@ struct SwipePressStyle: ButtonStyle {
     }
 }
 
+private struct OrganizeMediaBoundsKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 /// 全屏整理：上下左右滑动照片，或使用底部操作栏做决定
 struct FullScreenSwipeView: View {
-    /// 第一张是当前照片，后面的只做预载
+    /// 第一张是当前照片，后面的提前读取清晰预览。
     let photos: [PhotoItem]
     /// 顶部进度条，整理页不需要就给 nil
     let progress: SwipeProgress?
@@ -135,17 +143,29 @@ struct FullScreenSwipeView: View {
     @State private var albumScrollProgress: CGFloat = 0
     @State private var albumScrollTimer: Timer?
     @State private var photoInfo = OrganizePhotoInfoPresentation()
-    @State private var photoForPreview: PhotoItem?
+    @State private var isMediaExpanded = false
     /// 当前这张的原片是否只在 iCloud：照片在信息胶囊里标一朵云，视频的控制条改成「点击下载播放」
     @State private var isCurrentMediaInCloud = false
+    @StateObject private var imagePrefetcher = OrganizeImagePrefetcher()
     @StateObject private var videoPlayback = VideoPlaybackModel()
     /// 视频和实况共用的静音偏好，默认静音并记住上次选择
     @AppStorage("minus.organize.videoMuted") private var isVideoMuted = true
     @StateObject private var motionPlayback = MotionPhotoPlaybackModel()
     @GestureState private var isHoldingMotion = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var currentPhoto: PhotoItem? { photos.first }
+
+    private var visibleMediaAssetIdentifier: String? {
+        guard scenePhase == .active else { return nil }
+        return currentPhoto?.assetIdentifier
+    }
+
+    private var imagePrefetchIdentifiers: [String] {
+        guard scenePhase == .active else { return [] }
+        return photos.prefix(OrganizeImagePrefetcher.windowSize).map(\.id)
+    }
 
     private var controls: OrganizeControlsPreference {
         OrganizeControlsPreference(buttonOrderRaw: buttonOrderRaw, swipeActionRaw: swipeActionRaw)
@@ -236,16 +256,40 @@ struct FullScreenSwipeView: View {
             VStack(spacing: 10) {
                 if let currentPhoto {
                     topBar(currentPhoto)
-                        // 图片层声明了 zIndex，同层级里没声明的会被排到最底下，所以这两栏也要显式抬高
-                        .zIndex(9)
+                        .opacity(isMediaExpanded ? 0 : 1)
+                        .allowsHitTesting(!isMediaExpanded)
+                        .accessibilityHidden(isMediaExpanded)
                 }
 
-                photoStack(threshold: threshold, feedback: feedback)
+                // 保留媒体区域的占位，展开时头尾的尺寸和位置都不变。
+                Color.clear
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .zIndex(0)
+                    .anchorPreference(key: OrganizeMediaBoundsKey.self, value: .bounds) { $0 }
 
                 actionBar(feedback: feedback)
-                    .zIndex(9)
+                    .opacity(isMediaExpanded ? 0 : 1)
+                    .allowsHitTesting(!isMediaExpanded)
+                    .accessibilityHidden(isMediaExpanded)
+            }
+            .overlayPreferenceValue(OrganizeMediaBoundsKey.self) { anchor in
+                GeometryReader { mediaProxy in
+                    if let anchor {
+                        let compactBounds = mediaProxy[anchor]
+                        let insets = proxy.safeAreaInsets
+                        let expandedBounds = CGRect(
+                            x: -insets.leading,
+                            y: -insets.top,
+                            width: proxy.size.width + insets.leading + insets.trailing,
+                            height: proxy.size.height + insets.top + insets.bottom
+                        )
+                        let bounds = isMediaExpanded ? expandedBounds : compactBounds
+
+                        // 媒体和控件始终只有这一棵视图，只改变同一个容器的大小和位置。
+                        photoStack(threshold: threshold, feedback: feedback, safeAreaInsets: insets)
+                            .frame(width: bounds.width, height: bounds.height)
+                            .position(x: bounds.midX, y: bounds.midY)
+                    }
+                }
             }
             // 刚越过阈值的那一下轻震，提示现在松手就会生效；点按钮触发的飞出不重复震
             .onChange(of: feedback?.armedDirection) { direction in
@@ -253,10 +297,17 @@ struct FullScreenSwipeView: View {
                 UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.55)
             }
         }
-        .background(Color.tidyBackground.ignoresSafeArea())
-        .fullScreenMediaPreview(item: $photoForPreview)
+        .background((isMediaExpanded ? Color.black : Color.tidyBackground).ignoresSafeArea())
+        .accessibilityAction(.escape) { collapseMedia() }
         .sheet(item: $photoInfo.presented) { info in
             OrganizePhotoInfoSheet(info: info)
+        }
+        .task(id: imagePrefetchIdentifiers) {
+            if imagePrefetchIdentifiers.isEmpty {
+                imagePrefetcher.reset()
+            } else {
+                imagePrefetcher.prefetch(photos)
+            }
         }
         .task(id: scenePhase == .active ? currentPhoto?.id : nil) {
             guard scenePhase == .active, let photo = currentPhoto,
@@ -265,10 +316,10 @@ struct FullScreenSwipeView: View {
             guard !Task.isCancelled else { return }
             photoInfo.finish(info)
         }
-        // 换张时查一下原片在不在本机；查询前先当作本机，避免本地内容闪一下 iCloud 标记。
-        .task(id: currentPhoto?.id) {
+        // 当前张和前台状态变化时重查，展开媒体区域不会打断读取。
+        .task(id: visibleMediaAssetIdentifier) {
             isCurrentMediaInCloud = false
-            guard let photo = currentPhoto, let identifier = photo.assetIdentifier else { return }
+            guard let identifier = visibleMediaAssetIdentifier else { return }
             let inCloud = await AssetStorage.isCurrentMediaInCloud(forAssetIdentifier: identifier)
             guard !Task.isCancelled else { return }
             isCurrentMediaInCloud = inCloud
@@ -282,10 +333,13 @@ struct FullScreenSwipeView: View {
             motionPlayback.reset()
             videoPlayback.stop()
             cancelAlbumPick()
-            withTransaction(Transaction(animation: nil)) { dragOffset = .zero }
+            withTransaction(Transaction(animation: nil)) {
+                dragOffset = .zero
+                isMediaExpanded = false
+            }
         }
         .onChange(of: isHoldingMotion) { holding in
-            if holding, let photo = currentPhoto, !isAnimatingOut, photoForPreview == nil, dragDistance < 10 {
+            if holding, let photo = currentPhoto, !isAnimatingOut, dragDistance < 10 {
                 motionPlayback.beginPress(photo)
             } else {
                 motionPlayback.endPress()
@@ -304,11 +358,12 @@ struct FullScreenSwipeView: View {
                 videoPlayback.pause()
             }
         }
-        // 打开拍摄信息或全屏预览时先停下，别在背后继续出声
-        .onChange(of: photoInfo.presented != nil || photoForPreview != nil) { covered in
+        // 全屏预览沿用播放器；只有拍摄信息需要暂停。
+        .onChange(of: photoInfo.presented != nil) { covered in
             if covered { videoPlayback.pause() }
         }
         .onDisappear {
+            imagePrefetcher.reset()
             motionPlayback.reset()
             videoPlayback.stop()
             stopAlbumScroll()
@@ -316,7 +371,7 @@ struct FullScreenSwipeView: View {
     }
 
     /// 图片与判定印章共用中间这块区域
-    private func photoStack(threshold: CGFloat, feedback: SwipeDragFeedback?) -> some View {
+    private func photoStack(threshold: CGFloat, feedback: SwipeDragFeedback?, safeAreaInsets: EdgeInsets) -> some View {
         GeometryReader { proxy in
             ZStack {
                 if currentPhoto == nil {
@@ -334,28 +389,38 @@ struct FullScreenSwipeView: View {
 
                 // 按 id 保持各自身份，滑走当前张时下一张已经带着图留在视图树里，不会闪黑屏
                 ForEach(Array(photos.prefix(2).enumerated()).reversed(), id: \.element.id) { offset, photo in
-                    ZStack {
-                        FullScreenArtwork(photo: photo)
-                        if offset == 0, motionPlayback.activePhotoID == photo.id, motionPlayback.isHolding {
-                            MotionPhotoContent(playback: motionPlayback, isMuted: isVideoMuted)
+                    ZoomableMediaPreview(
+                        aspectRatio: photo.displayAspectRatio,
+                        isEnabled: offset == 0 && isMediaExpanded,
+                        onSingleTap: collapseMedia
+                    ) {
+                        ZStack {
+                            FullScreenArtwork(
+                                photo: photo,
+                                loadsZoomDetail: offset == 0 && isMediaExpanded && !photo.isVideo,
+                                preparedImage: photo.assetIdentifier.flatMap { imagePrefetcher.images[$0] },
+                                loadsLibraryImage: offset == 0 && isMediaExpanded
+                            )
+                            if offset == 0,
+                               motionPlayback.activePhotoID == photo.id, motionPlayback.isHolding {
+                                MotionPhotoContent(playback: motionPlayback, isMuted: isVideoMuted)
+                            }
+                            if offset == 0, photo.isVideo, videoPlayback.activePhotoID == photo.id,
+                               videoPlayback.isReady, videoPlayback.player != nil, videoPlayback.errorMessage == nil {
+                                InlineVideoContent(playback: videoPlayback)
+                            }
+                            if offset == 0, let feedback {
+                                decisionWash(feedback)
+                            }
                         }
-                        if offset == 0, photo.isVideo, videoPlayback.activePhotoID == photo.id,
-                           videoPlayback.isReady, videoPlayback.player != nil, videoPlayback.errorMessage == nil {
-                            InlineVideoContent(playback: videoPlayback)
-                        }
-                        if offset == 0, let feedback {
-                            decisionWash(feedback)
-                        }
-                    }
-                        // 先按真实比例收成媒体自己的大小再切圆角，让圆角贴着画面边缘。
-                        .mediaAspect(photo.displayAspectRatio)
-                        .clipShape(RoundedRectangle(cornerRadius: Self.photoCornerRadius, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: isMediaExpanded ? 0 : Self.photoCornerRadius, style: .continuous))
                         .overlay {
-                            RoundedRectangle(cornerRadius: Self.photoCornerRadius, style: .continuous)
+                            RoundedRectangle(cornerRadius: isMediaExpanded ? 0 : Self.photoCornerRadius, style: .continuous)
                                 .strokeBorder(.white.opacity(0.1), lineWidth: 1)
                         }
-                        .shadow(color: .black.opacity(0.45), radius: 22, y: 12)
-                        .padding(.horizontal, Self.photoHorizontalInset)
+                        .shadow(color: .black.opacity(isMediaExpanded ? 0 : 0.45), radius: 22, y: 12)
+                    }
+                        .padding(.horizontal, isMediaExpanded ? 0 : Self.photoHorizontalInset)
                         // 圆角只收窄画面，手势区域仍然是整块中间区域
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .contentShape(Rectangle())
@@ -365,18 +430,21 @@ struct FullScreenSwipeView: View {
                         .offset(offset == 0 ? dragOffset : .zero)
                         .rotationEffect(.degrees(offset == 0 ? Double(dragOffset.width / 28) : 0))
                         .allowsHitTesting(offset == 0)
-                        .gesture(offset == 0 ? organizingGesture(threshold: threshold, photo: photo) : nil)
+                        .gesture(offset == 0 && !isMediaExpanded ? organizingGesture(threshold: threshold, photo: photo) : nil)
+                        .simultaneousGesture(offset == 0 && isMediaExpanded && photo.motionKind != .none ? motionHoldGesture : nil)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(offset == 0 ? L10n.text("全屏预览") : "")
+                        .accessibilityLabel(offset == 0 ? L10n.text(isMediaExpanded ? "关闭" : "全屏预览") : "")
                         .accessibilityValue(offset == 0 && photo.isVideo ? photo.durationText : "")
                         .accessibilityAddTraits(offset == 0 ? .isButton : [])
-                        .accessibilityAction { openPreview(photo) }
+                        .accessibilityAction {
+                            if isMediaExpanded { collapseMedia() } else { expandMedia(photo) }
+                        }
                         .accessibilityHidden(offset != 0)
                         .zIndex(Double(2 - offset))
                 }
 
                 // 挑相簿时不显示删除或保留的印章。
-                if currentPhoto != nil, let feedback {
+                if !isMediaExpanded, currentPhoto != nil, let feedback {
                     // 印章盖在图片上方，必须放弃点击否则会吞掉中间的拖动
                     decisionStamp(feedback)
                         // 和当前照片走同一套位移与旋转，印章始终落在被拖动的照片中心。
@@ -387,7 +455,7 @@ struct FullScreenSwipeView: View {
                 }
 
                 // 到达触发高度前完全不露，到了才淡入滑下；常驻视图树是为了进出都能走同一段动画
-                if canPickAlbum {
+                if !isMediaExpanded, canPickAlbum {
                     let isPicking = albumPick != nil
 
                     VStack(spacing: 0) {
@@ -405,19 +473,26 @@ struct FullScreenSwipeView: View {
                 // 与媒体同比例同留边，跟着卡片一起位移旋转；一拖动就淡出，把画面让给判定反馈
                 if let photo = currentPhoto {
                     let chromeOpacity = isAnimatingOut ? 0 : max(0, 1 - Double(dragDistance / 36))
+                    let controlInsets = mediaControlInsets(for: photo, viewport: proxy.size, safeAreaInsets: safeAreaInsets)
 
                     Color.clear
                         .mediaAspect(photo.displayAspectRatio)
                         .allowsHitTesting(false)
-                        .overlay(alignment: .topLeading) {
-                            photoInfoChip(for: photo)
-                                .padding(10)
-                        }
-                        .overlay(alignment: .topTrailing) {
-                            if photo.motionKind != .none {
-                                motionButton(for: photo)
-                                    .padding(10)
+                        .overlay(alignment: .top) {
+                            HStack(spacing: 8) {
+                                photoInfoChip(for: photo)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                HStack(spacing: 4) {
+                                    if photo.motionKind != .none { motionButton(for: photo) }
+                                    if photo.motionKind == .livePhoto {
+                                        MediaMuteButton(isMuted: isVideoMuted, action: toggleMute)
+                                    }
+                                    if isMediaExpanded { collapseMediaButton }
+                                }
+                                .fixedSize()
                             }
+                            .padding(10)
+                            .padding(.top, controlInsets.top)
                         }
                         .overlay(alignment: .bottom) {
                             if photo.isVideo {
@@ -433,9 +508,10 @@ struct FullScreenSwipeView: View {
                                 .id(photo.id)
                                 .frame(maxWidth: 460)
                                 .padding(10)
+                                .padding(.bottom, controlInsets.bottom)
                             }
                         }
-                        .padding(.horizontal, Self.photoHorizontalInset)
+                        .padding(.horizontal, isMediaExpanded ? 0 : Self.photoHorizontalInset)
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .offset(dragOffset)
                         .rotationEffect(.degrees(Double(dragOffset.width / 28)))
@@ -453,7 +529,7 @@ struct FullScreenSwipeView: View {
 
     private func playOrPauseVideo(_ photo: PhotoItem) {
         guard photo.id == currentPhoto?.id, !isAnimatingOut, photoInfo.presented == nil,
-              photoForPreview == nil, scenePhase == .active else { return }
+              scenePhase == .active else { return }
         motionPlayback.reset()
         if videoPlayback.activePhotoID != photo.id || videoPlayback.errorMessage != nil {
             videoPlayback.load(photo, muted: isVideoMuted)
@@ -469,13 +545,53 @@ struct FullScreenSwipeView: View {
         UISelectionFeedbackGenerator().selectionChanged()
     }
 
-    private func openPreview(_ photo: PhotoItem) {
-        guard photo.id == currentPhoto?.id, photoInfo.presented == nil, photoForPreview == nil,
+    private func expandMedia(_ photo: PhotoItem) {
+        guard photo.id == currentPhoto?.id, photoInfo.presented == nil, !isMediaExpanded,
               !isAnimatingOut, dragDistance < 8 else { return }
         photoInfo.cancelRequest()
-        motionPlayback.reset()
-        videoPlayback.pause()
-        photoForPreview = photo
+        cancelAlbumPick()
+        if photo.isVideo, videoPlayback.activePhotoID != photo.id {
+            videoPlayback.load(photo, muted: isVideoMuted)
+        } else if photo.motionKind != .none, motionPlayback.activePhotoID != photo.id {
+            motionPlayback.togglePlayback(photo)
+        }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+            dragOffset = .zero
+            isMediaExpanded = true
+        }
+    }
+
+    private func collapseMedia() {
+        guard isMediaExpanded else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+            isMediaExpanded = false
+        }
+    }
+
+    private var collapseMediaButton: some View {
+        Button(action: collapseMedia) {
+            Image(systemName: "xmark")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .modifier(OrganizeChromeBackground())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(SwipePressStyle())
+        .accessibilityLabel(L10n.text("关闭"))
+    }
+
+    private func mediaControlInsets(for photo: PhotoItem, viewport: CGSize, safeAreaInsets: EdgeInsets) -> EdgeInsets {
+        guard isMediaExpanded, viewport.width > 0, viewport.height > 0 else { return EdgeInsets() }
+        let ratio = photo.displayAspectRatio ?? viewport.width / max(viewport.height, 1)
+        let height = min(viewport.height, viewport.width / ratio)
+        let letterbox = max((viewport.height - height) / 2, 0)
+        return EdgeInsets(
+            top: max(safeAreaInsets.top - letterbox, 0),
+            leading: safeAreaInsets.leading,
+            bottom: max(safeAreaInsets.bottom - letterbox, 0),
+            trailing: safeAreaInsets.trailing
+        )
     }
 
     /// 左上角信息胶囊：拍摄时间 + ⓘ，原片在 iCloud 的照片前面多一朵云。整颗都能点，打开拍摄信息。
@@ -525,42 +641,11 @@ struct FullScreenSwipeView: View {
     /// 右上角实况 / 动图按钮：点一下播放（实况放完自己停，动图循环到再点），长按照片也照样能播。
     /// 播放中高亮成主题色，加载 iCloud 原片时转圈
     private func motionButton(for photo: PhotoItem) -> some View {
-        let isPlaying = motionPlayback.activePhotoID == photo.id && motionPlayback.isHolding
-        let isLoading = isPlaying && motionPlayback.livePhoto == nil && motionPlayback.animatedSource == nil
-            && motionPlayback.errorMessage == nil
-
-        return Button {
+        MotionPhotoPlaybackButton(photo: photo, playback: motionPlayback) {
             guard !isAnimatingOut, dragDistance < 8 else { return }
             videoPlayback.pause()
             motionPlayback.togglePlayback(photo)
-        } label: {
-            HStack(spacing: 5) {
-                Group {
-                    if isLoading {
-                        ProgressView().controlSize(.mini).tint(isPlaying ? Color.tidyOnAccent : .white)
-                    } else {
-                        Image(systemName: photo.motionKind == .livePhoto ? "livephoto" : "photo.stack")
-                            .font(.system(size: 14, weight: .semibold))
-                    }
-                }
-                .frame(width: 16, height: 16)
-                // 按钮上用短名，完整名称留给读屏
-                Text(isPlaying ? L10n.text("停止") : L10n.text(photo.motionKind == .livePhoto ? "实况" : "动图"))
-                    .lineLimit(1)
-            }
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
-            .foregroundStyle(isPlaying ? Color.tidyOnAccent : .white)
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .modifier(OrganizeChromeBackground(fill: isPlaying ? Color.tidyAccent : nil))
-            .contentShape(Capsule())
-            .animation(.easeInOut(duration: 0.18), value: isPlaying)
         }
-        .buttonStyle(SwipePressStyle())
-        .accessibilityLabel(
-            isPlaying ? L10n.text("停止") : L10n.format("播放%@", photo.motionKind.title)
-        )
-        .accessibilityHint(L10n.text("也可以长按照片播放"))
     }
 
     /// 拖动时照片从被拖向的那条边染上判定色，描边同步加深，越接近阈值越浓
@@ -834,25 +919,28 @@ struct FullScreenSwipeView: View {
 
     private func organizingGesture(threshold: CGFloat, photo: PhotoItem) -> AnyGesture<Void> {
         let swipe = dragGesture(threshold: threshold)
-        let tap = TapGesture().onEnded { openPreview(photo) }
+        let tap = TapGesture().onEnded { expandMedia(photo) }
         guard photo.motionKind != .none else {
             return AnyGesture(swipe.exclusively(before: tap).map { _ in () })
         }
 
         // 长按成功后由零距离拖动维持到松手；普通滑动超过 10pt 时长按失败，交回原来的整理手势。
         // 用互斥手势避免“先长按播放，再移动松手”意外触发删除。
-        let hold = LongPressGesture(minimumDuration: 0.3, maximumDistance: 10)
+        return AnyGesture(tap.exclusively(before: motionHoldGesture.exclusively(before: swipe)).map { _ in () })
+    }
+
+    private var motionHoldGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.3, maximumDistance: 10)
             .sequenced(before: DragGesture(minimumDistance: 0))
             .updating($isHoldingMotion) { value, state, _ in
                 if case .second(true, _) = value { state = true }
             }
-        return AnyGesture(tap.exclusively(before: hold.exclusively(before: swipe)).map { _ in () })
     }
 
     private func dragGesture(threshold: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { value in
-                guard !isAnimatingOut, photoForPreview == nil else { return }
+                guard !isAnimatingOut, !isMediaExpanded else { return }
                 updateAlbumPick(translation: value.translation, threshold: threshold)
 
                 // 挑相簿时卡片照样完全跟手，四个方向都能拖出屏幕；
@@ -860,7 +948,7 @@ struct FullScreenSwipeView: View {
                 dragOffset = value.translation
             }
             .onEnded { value in
-                guard !isAnimatingOut, photoForPreview == nil else { return }
+                guard !isAnimatingOut, !isMediaExpanded else { return }
 
                 // 挑相簿时松手就加入，照片留在队列里继续做删留决定
                 if let album = pickedAlbum {
@@ -1070,10 +1158,10 @@ struct GroupReviewView: View {
         photos.indices.contains(index) ? photos[index] : nil
     }
 
-    /// 当前张加一张预载，交给全屏视图做无缝衔接
+    /// 把后续窗口交给全屏视图提前读取清晰预览。
     private var upcomingPhotos: [PhotoItem] {
         guard photos.indices.contains(index) else { return [] }
-        return Array(photos[index...].prefix(2))
+        return Array(photos[index...].prefix(OrganizeImagePrefetcher.windowSize))
     }
 
     /// 分组里按张数走进度；当前这张已被标记时在进度后挂一枚红色小标签

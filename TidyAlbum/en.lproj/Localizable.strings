@@ -504,7 +504,7 @@
 "待确认 %@" = "%@ pending";
 "累计释放 %@" = "%@ freed in total";
 "已为你预选 %lld 张（保留★最佳）" = "%lld photos preselected (keep the ★ best)";
-"免费版可累计确认删除 %@。实际价格以 App Store 为准。" = "The free version can confirm deletion of %@ in total. Final pricing is shown by the App Store.";
+"免费版可累计整理 %@，保留和删除均计入额度。实际价格以 App Store 为准。" = "The free version includes %@ of organizing in total. Both kept and deleted items count toward the allowance. Final pricing is shown by the App Store.";
 "第 %lld 页，共 %lld 页" = "Page %lld of %lld";
 "Minus，减掉多余的，留下值得的，照片只在本机分析" = "Minus. Remove the clutter. Keep what matters. Photos are analyzed only on this device.";
 "未命名相簿" = "Untitled Album";
@@ -601,6 +601,72 @@
 "请求失败，请稍后再试" = "Request failed. Please try again later.";
 
 /* Video Compression */
+/* App 图标与整理成就 */
+"App 图标" = "App Icon";
+"Minus Pro 专属" = "Minus Pro Exclusive";
+"会员专属图标" = "Exclusive App Icon";
+"会员已解锁" = "Unlocked with Pro";
+"会员限定" = "Pro Collection";
+"冰川" = "Glacier";
+"外观" = "Appearance";
+"好" = "OK";
+"开启 Minus Pro，解锁极光专属图标。" = "Get Minus Pro to unlock the exclusive Aurora icon.";
+"当前图标" = "Current Icon";
+"当前设备暂不支持切换图标。" = "This device doesn't currently support alternate app icons.";
+"整理 %lld 项后解锁" = "Unlock after organizing %lld items";
+"整理成就" = "Organizing Milestones";
+"无法切换图标" = "Unable to Change Icon";
+"星河" = "Cosmos";
+"暂时无法切换图标，请稍后重试。" = "Couldn't change the icon. Please try again.";
+"未解锁" = "Locked";
+"极光" = "Aurora";
+"每一次整理，都在为新的外观积攒进度。" = "Every item organized brings you closer to a new look.";
+"熔岩" = "Lava";
+"累计整理 %lld 项" = "%lld items organized";
+"经典石墨" = "Classic Graphite";
+"落日" = "Sunset";
+"薄荷" = "Mint";
+"解锁后永久保留" = "Milestone unlocks are permanent";
+"解锁极光专属外观" = "Unlock the exclusive Aurora icon style";
+"还差 %lld 项" = "%lld items to go";
+
+/* 视频压缩对比与保留选择 */
+"无限视频压缩" = "Unlimited Video Compression";
+"免费版累计可压缩 %lld 条，会员不限条数" = "Compress %lld videos free in total. Pro has no video limit.";
+"解锁无限压缩" = "Unlock Unlimited Compression";
+"解锁无限视频压缩，以及不限数量与空间的确认删除。全部在本机处理。" = "Unlock unlimited video compression and deletion with no item or storage limits. Everything is processed on your device.";
+"视频压缩免费额度不足" = "Not enough free video compressions remaining";
+"正在确认会员状态…" = "Checking membership…";
+"暂时无法确认会员状态，请重试。" = "Unable to confirm membership. Please retry.";
+"免费压缩剩余 %lld / %lld 条" = "%lld of %lld free video compressions left";
+"成功生成压缩版即计入额度，失败或未完成的压缩不扣额度。" = "Each successfully compressed video uses one slot, even if you keep the original. Failed or unfinished compressions don't count.";
+"完成选择" = "Done Choosing";
+"上一个视频" = "Previous Video";
+"下一个视频" = "Next Video";
+"体积减少 %lld%%" = "%lld%% smaller";
+"保存后删除对应原视频" = "Delete Corresponding Originals After Saving";
+"保留压缩版" = "Keep Compressed";
+"保留原视频" = "Keep Original";
+"保留原视频 %lld 个 · 保留压缩版 %lld 个" = "Keep %lld originals · Keep %lld compressed";
+"保留原视频并完成" = "Keep Originals and Finish";
+"保留原视频并退出" = "Keep Originals and Exit";
+"先对比画质，再选择要保留的版本。确认前不会修改原视频。" = "Compare quality, then choose which versions to keep. Originals stay unchanged until you confirm.";
+"切换前后版本时保持同一播放位置。" = "Switch versions at the same playback position.";
+"压缩前后对比" = "Compare Before and After";
+"压缩完成后可对比画质，再选择保留原视频或压缩版。" = "After compression, compare quality and choose whether to keep each original or compressed version.";
+"压缩结果将被丢弃，原视频保持不变。" = "Compressed previews will be discarded. Your originals will stay unchanged.";
+"对比并选择" = "Compare and Choose";
+"已保存 %lld 个压缩视频" = "Saved %lld compressed videos";
+"已保留 %lld 个原视频" = "Kept %lld originals";
+"所选版本减少 %@" = "Selected versions are %@ smaller";
+"放弃本次压缩？" = "Discard this compression?";
+"未完成保存的视频已保留原版。" = "Originals were kept for videos that weren't saved.";
+"确认保存" = "Confirm and Save";
+"第 %lld / %lld 个视频" = "Video %lld of %lld";
+"继续对比" = "Continue Comparing";
+"还有 %lld 个视频待选择" = "%lld videos still need a choice";
+"选择后仍可更改，确认保存才会写入相册。" = "You can change your choices before confirming and saving to Photos.";
+
 "视频压缩" = "Video Compression";
 "保留拍摄时间、位置和相簿顺序" = "Keep capture date, location, and album order";
 "允许访问照片后即可查看和压缩图库中的视频。" = "Allow Photos access to view and compress videos from your library.";
@@ -768,6 +834,24 @@
 "升级 Minus Pro，无限整理" = "Upgrade to Minus Pro for unlimited cleanup";
 "额度已到账，可以接着整理了" = "Bonus added. Keep going";
 "免费额度已用满，再标记的会先留在待删除" = "Free quota used up. New marks will stay in Pending";
-"免费额度还剩 %lld 张" = "%lld free deletions left";
+"免费额度还剩 %lld 张" = "%lld free items left";
 "重置评分状态（调试）" = "Reset Rating State (Debug)";
 "已重置" = "Reset";
+
+/* 奖励额度用尽：付费、部分删除与统一评分 */
+"可以继续整理，超出免费额度的项目暂时无法删除" = "You can keep organizing. Items beyond your free quota cannot be deleted yet.";
+"当前免费额度可删除 %lld 项，其余 %lld 项会保留在待删除。" = "Your free quota covers %lld items. The other %lld will stay in Pending.";
+"其余 %lld 项已保留在待删除，升级后可继续删除" = "The other %lld items are still in Pending. Upgrade to delete them.";
+"只能删除部分项目" = "Only some items can be deleted";
+"升级 Minus Pro，删除全部" = "Upgrade to Minus Pro to Delete All";
+"仅删除 %lld 项" = "Delete Only %lld Items";
+"暂不删除" = "Not Now";
+"再领 %@ 免费额度" = "Claim %@ More Free Quota";
+"无需再次评分，领取后即可增加免费额度。超出新额度的项目仍会保留在待删除。" = "No need to rate again. Claim your extra free quota. Items beyond the new limit will stay in Pending.";
+"评分后可增加免费额度，接着整理不用停。超出新额度的项目会保留在待删除。" = "Rate us to get extra free quota and keep organizing. Items beyond the new limit will stay in Pending.";
+"这次删除超出了免费额度。评分领取额外额度后，请再次确认删除。" = "This deletion exceeds your free quota. Rate us to claim extra quota, then confirm deletion again.";
+"领取额外额度" = "Claim Extra Quota";
+
+/* 奖励额度用满后的升级提示 */
+"免费额度和奖励额度都已用满。升级后可不限量删除；继续整理时，超出额度的项目会保留在待删除。" = "Your free and bonus quotas are used up. Upgrade for unlimited deletion. If you keep organizing, items beyond your quota will stay in Pending.";
+"结束整理" = "Finish Organizing";

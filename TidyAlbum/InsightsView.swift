@@ -9,6 +9,8 @@ import SwiftUI
 /// 4. 每个月清理得怎么样、跟得上新增吗（月度柱状图，可点选月份）
 /// 最后是勋章，突出「下一枚还差多少」，给继续整理一个近在眼前的目标。
 struct InsightsView: View {
+    @EnvironmentObject private var purchaseStore: PurchaseStore
+    @EnvironmentObject private var remoteConfig: RemoteConfigStore
     @Binding var showSettings: Bool
     let progressTotalCount: Int
     let reviewedCount: Int
@@ -22,11 +24,14 @@ struct InsightsView: View {
     let activity: OrganizeActivity
     let onOpenProgress: () -> Void
     let onOpenPending: () -> Void
+    let onOpenPaywall: () -> Void
 
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 14) {
                 header
+
+                membershipEntry
 
                 InsightsSpaceCard(
                     totalReleasedBytes: totalReleasedBytes,
@@ -82,6 +87,51 @@ struct InsightsView: View {
         }
         .padding(.horizontal, 2)
         .padding(.bottom, 4)
+    }
+
+    @ViewBuilder
+    private var membershipEntry: some View {
+        if remoteConfig.config.purchase.paywallEnabled && !purchaseStore.isPro {
+            Button(action: onOpenPaywall) {
+                HStack(spacing: 14) {
+                    Image(systemName: "crown.fill")
+                        .font(.system(size: 22, weight: .bold))
+                        .frame(width: 46, height: 46)
+                        .background(.black.opacity(0.12), in: Circle())
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L10n.text("升级 Minus Pro"))
+                            .font(.system(size: 18, weight: .bold, design: .rounded))
+                        Text(L10n.text("解锁无限整理与清理"))
+                            .font(.system(size: 13, weight: .medium, design: .rounded))
+                            .opacity(0.72)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    Spacer(minLength: 0)
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .bold))
+                        .frame(width: 30, height: 30)
+                        .background(.black.opacity(0.10), in: Circle())
+                }
+                .foregroundStyle(Color.tidyOnAccent)
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    LinearGradient(
+                        colors: [Color.tidyAccent, Color.tidyKeep],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    in: RoundedRectangle(cornerRadius: 26, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(purchaseStore.isPurchasing)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(L10n.text("查看方案"))
+        }
     }
 }
 

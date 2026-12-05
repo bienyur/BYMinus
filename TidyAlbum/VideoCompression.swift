@@ -118,6 +118,26 @@ enum VideoCompression {
         var compressedBytes: Int64 { saved.reduce(0) { $0 + $1.compressedBytes } }
     }
 
+    enum RetentionChoice {
+        case original
+        case compressed
+    }
+
+    /// Owns the previews until the user saves or discards their choices.
+    final class PreparedBatch {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MinusVideoCompression-\(UUID().uuidString)", isDirectory: true)
+        var videos: [PreparedVideo] = []
+        var failures: [String: Failure] = [:]
+        var cancelled = false
+
+        func discard() {
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        deinit { discard() }
+    }
+
     enum Failure: String, Error, CaseIterable {
         case fullAccessRequired
         case videoUnavailable
@@ -130,13 +150,20 @@ enum VideoCompression {
         case sourceChanged
         case saveFailed
         case filePreparationFailed
+        case freeQuotaExceeded
     }
 
-    private struct EncodedVideo {
+    struct PreparedVideo: Identifiable {
         let source: PHAsset
+        let input: PHContentEditingInput
+        let originalAsset: AVAsset
         let url: URL
         let previousBytes: Int64
         let compressedBytes: Int64
+        let originalSize: CGSize
+        let compressedSize: CGSize
+
+        var id: String { source.localIdentifier }
 
         func saved(as identifier: String) -> SavedVideo {
             SavedVideo(
@@ -159,34 +186,25 @@ enum VideoCompression {
         case loaded(PHContentEditingInput)
     }
 
-    static func compress(
+    static func prepare(
         identifiers: [String],
         options: Options,
+        maximumVideoCount: Int? = nil,
+        onPrepared: @escaping @MainActor () -> Void = {},
         progress: @escaping @MainActor (Int, Progress) -> Void
-    ) async -> BatchReport {
-        var report = BatchReport()
-        let directory: URL?
-        if options.deleteOriginals {
-            guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
-                for id in identifiers { report.failures[id] = .fullAccessRequired }
-                return report
-            }
-            let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            do {
-                try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
-                directory = temporary
-            } catch {
-                for id in identifiers { report.failures[id] = .filePreparationFailed }
-                return report
-            }
-        } else {
-            directory = nil
+    ) async -> PreparedBatch {
+        let batch = PreparedBatch()
+        if let maximumVideoCount, identifiers.count > max(0, maximumVideoCount) {
+            for id in identifiers { batch.failures[id] = .freeQuotaExceeded }
+            return batch
         }
-        defer {
-            if let directory { try? FileManager.default.removeItem(at: directory) }
+        do {
+            try FileManager.default.createDirectory(at: batch.directory, withIntermediateDirectories: true)
+        } catch {
+            for id in identifiers { batch.failures[id] = .filePreparationFailed }
+            return batch
         }
 
-        var prepared: [EncodedVideo] = []
         for (index, identifier) in identifiers.enumerated() {
             do {
                 try Task.checkCancellation()
@@ -196,26 +214,11 @@ enum VideoCompression {
                 guard let previousBytes = fileSize(of: (video as? AVURLAsset)?.url)
                     ?? AssetStorage.videoRenditionSize(of: original) else { throw Failure.sizeUnknown }
 
-                let editingOutput: PHContentEditingOutput?
-                let url: URL
-                if let directory {
-                    editingOutput = nil
-                    url = directory.appendingPathComponent("\(index).mov")
-                } else {
-                    let output = PHContentEditingOutput(contentEditingInput: input)
-                    output.adjustmentData = PHAdjustmentData(
-                        formatIdentifier: "com.bieny.minus.video-compression",
-                        formatVersion: "2",
-                        data: try JSONEncoder().encode(options)
-                    )
-                    editingOutput = output
-                    url = output.renderedContentURL
-                }
-
+                let url = batch.directory.appendingPathComponent("\(index).mov")
                 var retainFile = false
                 defer { if !retainFile { try? FileManager.default.removeItem(at: url) } }
                 await progress(index, .compressing(nil))
-                try await VideoCompressionEncoder.write(
+                let dimensions = try await VideoCompressionEncoder.write(
                     video, to: url, options: options,
                     metadata: captureMetadata(date: original.creationDate, location: original.location)
                 ) { fraction in progress(index, .compressing(fraction)) }
@@ -223,34 +226,75 @@ enum VideoCompression {
                 guard compressedBytes < previousBytes else { throw Failure.notSmaller }
                 try Task.checkCancellation()
 
-                let encoded = EncodedVideo(source: original, url: url, previousBytes: previousBytes, compressedBytes: compressedBytes)
-                if let editingOutput {
-                    let latest = try unchangedAsset(original)
-                    await progress(index, .saving)
-                    try Task.checkCancellation()
-                    try await saveChanges {
-                        PHAssetChangeRequest(for: latest).contentEditingOutput = editingOutput
-                    }
-                    report.saved.append(encoded.saved(as: identifier))
-                } else {
-                    prepared.append(encoded)
-                    retainFile = true
-                }
+                _ = try unchangedAsset(original)
+                batch.videos.append(PreparedVideo(
+                    source: original, input: input, originalAsset: video, url: url,
+                    previousBytes: previousBytes, compressedBytes: compressedBytes,
+                    originalSize: dimensions.originalSize, compressedSize: dimensions.compressedSize
+                ))
+                retainFile = true
+                await onPrepared()
             } catch is CancellationError {
-                report.cancelled = true
-                return report
+                batch.cancelled = true
+                return batch
             } catch {
-                report.failures[identifier] = (error as? Failure) ?? .exportFailed
+                batch.failures[identifier] = (error as? Failure) ?? .exportFailed
             }
         }
+        return batch
+    }
 
+    /// Only explicitly accepted compressed versions may mutate the photo library.
+    static func save(
+        _ batch: PreparedBatch,
+        choices: [String: RetentionChoice],
+        options: Options,
+        progress: @escaping @MainActor (Int, Progress) -> Void
+    ) async -> BatchReport {
+        var report = BatchReport(failures: batch.failures, cancelled: batch.cancelled)
+        let prepared = batch.videos.filter { choices[$0.id] == .compressed }
         guard !prepared.isEmpty else { return report }
+
+        if !options.deleteOriginals {
+            for (index, video) in prepared.enumerated() {
+                do {
+                    try Task.checkCancellation()
+                    _ = try unchangedAsset(video.source)
+                    let output = PHContentEditingOutput(contentEditingInput: video.input)
+                    output.adjustmentData = PHAdjustmentData(
+                        formatIdentifier: "com.bieny.minus.video-compression",
+                        formatVersion: "2",
+                        data: try JSONEncoder().encode(options)
+                    )
+                    defer { try? FileManager.default.removeItem(at: output.renderedContentURL) }
+                    do {
+                        try FileManager.default.copyItem(at: video.url, to: output.renderedContentURL)
+                    } catch {
+                        throw Failure.filePreparationFailed
+                    }
+                    await progress(index, .saving)
+                    try Task.checkCancellation()
+                    let latest = try unchangedAsset(video.source)
+                    try await saveChanges {
+                        PHAssetChangeRequest(for: latest).contentEditingOutput = output
+                    }
+                    report.saved.append(video.saved(as: video.id))
+                } catch is CancellationError {
+                    report.cancelled = true
+                    return report
+                } catch {
+                    report.failures[video.id] = (error as? Failure) ?? .saveFailed
+                }
+            }
+            return report
+        }
+
         do {
             try Task.checkCancellation()
             let plan = planReplacements(prepared, failures: &report.failures)
             try Task.checkCancellation()
             if !plan.videos.isEmpty {
-                await progress(identifiers.count - 1, .saving)
+                await progress(0, .saving)
                 try Task.checkCancellation()
                 let identifiersByOriginal = try await replace(plan.videos, albumEdits: plan.albums)
                 report.saved = plan.videos.compactMap { video in
@@ -283,10 +327,10 @@ enum VideoCompression {
     }
 
     private static func planReplacements(
-        _ prepared: [EncodedVideo],
+        _ prepared: [PreparedVideo],
         failures: inout [String: Failure]
-    ) -> (videos: [EncodedVideo], albums: [AlbumEdit]) {
-        var ready: [EncodedVideo] = []
+    ) -> (videos: [PreparedVideo], albums: [AlbumEdit]) {
+        var ready: [PreparedVideo] = []
         var albums: [String: AlbumEdit] = [:]
         let fetchOptions = PHFetchOptions()
         fetchOptions.includeHiddenAssets = true
@@ -329,7 +373,7 @@ enum VideoCompression {
         return (ready, albums.values.filter { !$0.positions.isEmpty })
     }
 
-    private static func replace(_ videos: [EncodedVideo], albumEdits: [AlbumEdit]) async throws -> [String: String] {
+    private static func replace(_ videos: [PreparedVideo], albumEdits: [AlbumEdit]) async throws -> [String: String] {
         let created = OSAllocatedUnfairLock<[String: String]?>(initialState: nil)
         try await saveChanges {
             let albumRequests = albumEdits.compactMap { edit in

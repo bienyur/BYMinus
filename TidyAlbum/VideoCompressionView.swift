@@ -9,6 +9,9 @@ private struct CompressionSelection: Identifiable {
 @MainActor
 struct VideoCompressionView: View {
     @ObservedObject var photoLibrary: PhotoLibraryStore
+    @EnvironmentObject private var purchaseStore: PurchaseStore
+    @EnvironmentObject private var remoteConfig: RemoteConfigStore
+    @EnvironmentObject private var compressionQuota: VideoCompressionQuota
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -25,8 +28,16 @@ struct VideoCompressionView: View {
     @State private var selectedIDs: Set<String> = []
     @State private var selection: CompressionSelection?
     @State private var preview: PhotoItem?
+    @State private var showsPaywall = false
 
     private var hasAccess: Bool { authorization == .authorized || authorization == .limited }
+    private var needsMembershipSync: Bool {
+        remoteConfig.config.purchase.paywallEnabled && !purchaseStore.hasSyncedEntitlements
+    }
+    private var exceedsFreeQuota: Bool {
+        remoteConfig.config.purchase.paywallEnabled && !purchaseStore.isPro
+            && selectedIDs.count > compressionQuota.remainingCount
+    }
 
     var body: some View {
         NavigationStack {
@@ -56,7 +67,13 @@ struct VideoCompressionView: View {
             )
         }
         .fullScreenMediaPreview(item: $preview)
+        .fullScreenCover(isPresented: $showsPaywall) {
+            PaywallView(entryReason: "video_compression_quota")
+        }
         .task(id: revision) { await loadCatalog() }
+        .task {
+            if needsMembershipSync { await purchaseStore.start() }
+        }
         .onChange(of: scenePhase) { phase in
             if phase == .active, selection == nil { refreshAccess() }
         }
@@ -68,6 +85,9 @@ struct VideoCompressionView: View {
 
         return VStack(spacing: 0) {
             filters
+            CompressionQuotaNotice { showsPaywall = true }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
             if isReadingSizes {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -174,42 +194,55 @@ struct VideoCompressionView: View {
         let isSelected = selectedIDs.contains(video.id)
         let photo = video.photo
 
-        return Button {
-            if isSelected { selectedIDs.remove(video.id) } else { selectedIDs.insert(video.id) }
-        } label: {
-            HStack(spacing: 12) {
-                ArtworkView(photo: photo, allowsNetworkAccess: false)
-                    .frame(width: 64, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .accessibilityHidden(true)
+        return HStack(spacing: 0) {
+            Button {
+                preview = photo
+            } label: {
+                HStack(spacing: 12) {
+                    ArtworkView(photo: photo, allowsNetworkAccess: false)
+                        .frame(width: 64, height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .mediaPreviewSource(id: photo.id, cornerRadius: 8)
+                        .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(photo.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.tidyInk)
-                    Text("\(photo.durationText) · \(photo.resolutionText)")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(photo.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.tidyInk)
+                        Text("\(photo.durationText) · \(photo.resolutionText)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(Color.tidyMuted)
+                    }
+                    Spacer(minLength: 4)
+                    Text(sizes[video.id].map(ByteSizeText.full) ?? "—")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(Color.tidyMuted)
+                        .fixedSize()
                 }
-                Spacer(minLength: 4)
-                Text(sizes[video.id].map(ByteSizeText.full) ?? "—")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(Color.tidyMuted)
-                    .fixedSize()
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(L10n.text("预览视频"))
+            .contextMenu {
+                Button { preview = photo } label: {
+                    Label("预览视频", systemImage: "play.circle")
+                }
+            }
+
+            Button {
+                if isSelected { selectedIDs.remove(video.id) } else { selectedIDs.insert(video.id) }
+            } label: {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
                     .foregroundStyle(isSelected ? Color.tidyAccent : Color.tidyMuted)
-                    .accessibilityHidden(true)
+                    .frame(minWidth: 44, minHeight: 64)
+                    .contentShape(Rectangle())
             }
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .contextMenu {
-            Button { preview = photo } label: {
-                Label("预览视频", systemImage: "play.circle")
-            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.text("选择视频"))
+            .accessibilityValue(L10n.text(isSelected ? "已选中" : "未选中"))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
     }
 
@@ -240,19 +273,26 @@ struct VideoCompressionView: View {
             }
             Spacer(minLength: 0)
             Button {
+                guard !needsMembershipSync else { return }
+                guard !exceedsFreeQuota else {
+                    showsPaywall = true
+                    return
+                }
                 let selected = order.sort(videos.filter { selectedIDs.contains($0.id) }, sizes: sizes)
                 selection = CompressionSelection(videos: selected)
             } label: {
-                Text("压缩")
+                Text(L10n.text(exceedsFreeQuota ? "解锁无限压缩" : "压缩"))
                     .fontWeight(.semibold)
                     .foregroundStyle(Color.tidyOnAccent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .padding(.horizontal, 25)
                     .frame(minHeight: 44)
                     .background(Color.tidyAccent, in: RoundedRectangle(cornerRadius: 12))
-                    .opacity(selectedIDs.isEmpty ? 0.4 : 1)
+                    .opacity(selectedIDs.isEmpty || needsMembershipSync ? 0.4 : 1)
             }
             .buttonStyle(.plain)
-            .disabled(selectedIDs.isEmpty)
+            .disabled(selectedIDs.isEmpty || needsMembershipSync)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
@@ -337,6 +377,9 @@ private struct CompressionSettingsView: View {
     let videoForIdentifier: (String) -> PhotoItem?
     @Binding var sizes: [String: Int64]
 
+    @EnvironmentObject private var purchaseStore: PurchaseStore
+    @EnvironmentObject private var remoteConfig: RemoteConfigStore
+    @EnvironmentObject private var compressionQuota: VideoCompressionQuota
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -345,8 +388,23 @@ private struct CompressionSettingsView: View {
     @State private var index = 0
     @State private var progress = VideoCompression.Progress.reading(nil)
     @State private var work: Task<Void, Never>?
+    @State private var prepared: VideoCompression.PreparedBatch?
+    @State private var choices: [String: VideoCompression.RetentionChoice] = [:]
+    @State private var comparison: VideoCompression.PreparedVideo?
+    @State private var isSaving = false
+    @State private var showsDiscardConfirmation = false
+    @State private var keptOriginalCount = 0
     @State private var report: VideoCompression.BatchReport?
     @State private var preview: PhotoItem?
+    @State private var showsPaywall = false
+
+    private var needsMembershipSync: Bool {
+        remoteConfig.config.purchase.paywallEnabled && !purchaseStore.hasSyncedEntitlements
+    }
+    private var exceedsFreeQuota: Bool {
+        remoteConfig.config.purchase.paywallEnabled && !purchaseStore.isPro
+            && selection.videos.count > compressionQuota.remainingCount
+    }
 
     var body: some View {
         NavigationStack {
@@ -355,20 +413,26 @@ private struct CompressionSettingsView: View {
                     resultView(report)
                 } else if work != nil {
                     progressView
+                } else if let prepared {
+                    reviewView(prepared)
                 } else {
                     parameters
                 }
             }
             .background(Color.tidyBackground.ignoresSafeArea())
-            .navigationTitle(report == nil ? "压缩参数" : "压缩结果")
+            .navigationTitle(report != nil ? "压缩结果" : prepared != nil ? "对比并选择" : "压缩参数")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    if let work {
+                    if isSaving {
+                        ProgressView()
+                    } else if let work {
                         Button("停止压缩") { work.cancel() }
                             .disabled(progress == .saving)
                     } else if report != nil {
                         Button("完成") { dismiss() }
+                    } else if prepared != nil {
+                        Button("取消") { showsDiscardConfirmation = true }
                     } else {
                         Button("取消") { dismiss() }
                     }
@@ -376,8 +440,29 @@ private struct CompressionSettingsView: View {
             }
         }
         .tint(Color.tidyAccent)
-        .interactiveDismissDisabled(work != nil)
+        .interactiveDismissDisabled(work != nil || prepared != nil)
         .fullScreenMediaPreview(item: $preview)
+        .fullScreenCover(isPresented: $showsPaywall) {
+            PaywallView(entryReason: "video_compression_quota")
+        }
+        .fullScreenCover(item: $comparison) { video in
+            if let prepared {
+                VideoCompressionComparisonView(
+                    videos: prepared.videos,
+                    initialID: video.id,
+                    choices: $choices
+                )
+            }
+        }
+        .confirmationDialog("放弃本次压缩？", isPresented: $showsDiscardConfirmation, titleVisibility: .visible) {
+            Button("保留原视频并退出", role: .destructive) {
+                prepared?.discard()
+                prepared = nil
+                dismiss()
+            }
+        } message: {
+            Text("压缩结果将被丢弃，原视频保持不变。")
+        }
         .onChange(of: scenePhase) { phase in
             guard phase == .active else { return }
             authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -388,6 +473,7 @@ private struct CompressionSettingsView: View {
     private var parameters: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                CompressionQuotaNotice { showsPaywall = true }
                 optionGroup("分辨率", choices: VideoCompression.Resolution.allCases, selection: $options.resolution)
                 optionGroup("画质", choices: VideoCompression.Quality.allCases, selection: $options.quality)
                 optionGroup("帧率", choices: VideoCompression.FrameRate.allCases, selection: $options.frameRate)
@@ -399,7 +485,9 @@ private struct CompressionSettingsView: View {
                             .foregroundStyle(Color.tidyMuted)
                     }
                 }
-                originalVideoOptions
+                Text("压缩完成后可对比画质，再选择保留原视频或压缩版。")
+                    .font(.footnote)
+                    .foregroundStyle(Color.tidyMuted)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
@@ -460,7 +548,7 @@ private struct CompressionSettingsView: View {
     private var originalVideoOptions: some View {
         VStack(alignment: .leading, spacing: 7) {
             VStack(alignment: .leading, spacing: 8) {
-                Toggle("压缩后删除原视频", isOn: $options.deleteOriginals)
+                Toggle("保存后删除对应原视频", isOn: $options.deleteOriginals)
                     .disabled(authorization != .authorized)
                 if authorization != .authorized,
                    let url = URL(string: UIApplication.openSettingsURLString) {
@@ -529,13 +617,15 @@ private struct CompressionSettingsView: View {
                     .foregroundStyle(Color.tidyMuted)
             }
             Button(action: start) {
-                Text("开始压缩")
+                Text(L10n.text(exceedsFreeQuota ? "解锁无限压缩" : "开始压缩"))
                     .fontWeight(.semibold)
                     .foregroundStyle(Color.tidyOnAccent)
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .background(Color.tidyAccent, in: RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
+            .disabled(needsMembershipSync)
+            .opacity(needsMembershipSync ? 0.4 : 1)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
@@ -552,7 +642,10 @@ private struct CompressionSettingsView: View {
         case .saving: nil
         }
         return VStack(spacing: 16) {
-            Text(L10n.format("正在处理第 %lld / %lld 个视频", index + 1, selection.videos.count))
+            Text(L10n.format(
+                "正在处理第 %lld / %lld 个视频", index + 1,
+                isSaving ? max(choices.values.filter { $0 == .compressed }.count, 1) : selection.videos.count
+            ))
                 .font(.headline)
             if let fraction, fraction.isFinite, (0...1).contains(fraction) {
                 ProgressView(value: fraction) { Text(title) }
@@ -565,11 +658,138 @@ private struct CompressionSettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func reviewView(_ batch: VideoCompression.PreparedBatch) -> some View {
+        List {
+            Section {
+                Label(L10n.format("已压缩 %lld 个视频", batch.videos.count), systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(Color.tidyAccent)
+                LabeledContent("压缩前", value: ByteSizeText.full(batch.videos.reduce(0) { $0 + $1.previousBytes }))
+                LabeledContent("压缩后", value: ByteSizeText.full(batch.videos.reduce(0) { $0 + $1.compressedBytes }))
+                Text("先对比画质，再选择要保留的版本。确认前不会修改原视频。")
+                    .font(.footnote)
+                    .foregroundStyle(Color.tidyMuted)
+                if batch.cancelled {
+                    Text("已停止压缩")
+                        .foregroundStyle(Color.tidyMuted)
+                }
+            }
+            Section("对比并选择") {
+                ForEach(batch.videos) { video in
+                    Button {
+                        comparison = video
+                    } label: {
+                        HStack(spacing: 12) {
+                            if let original = selection.videos.first(where: { $0.id == video.id }) {
+                                ArtworkView(photo: original.photo, allowsNetworkAccess: false)
+                                    .frame(width: 64, height: 48)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .accessibilityHidden(true)
+                            }
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(selection.videos.first { $0.id == video.id }?.photo.title ?? L10n.text("视频"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.tidyInk)
+                                Text(L10n.format("%@ → %@", ByteSizeText.full(video.previousBytes), ByteSizeText.full(video.compressedBytes)))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(Color.tidyMuted)
+                                Text(retentionTitle(choices[video.id]))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.tidyAccent)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.tidyMuted)
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if choices.values.contains(.compressed) {
+                Section {
+                    originalVideoOptions
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+            }
+            failureRows(batch.failures)
+        }
+        .scrollContentBackground(.hidden)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            reviewBar(batch)
+        }
+    }
+
+    private func reviewBar(_ batch: VideoCompression.PreparedBatch) -> some View {
+        let remaining = batch.videos.filter { choices[$0.id] == nil }
+        let compressedCount = choices.values.filter { $0 == .compressed }.count
+        let savedBytes = batch.videos.filter { choices[$0.id] == .compressed }
+            .reduce(Int64(0)) { $0 + $1.previousBytes - $1.compressedBytes }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            if !remaining.isEmpty {
+                Text(L10n.format("还有 %lld 个视频待选择", remaining.count))
+                    .font(.subheadline.weight(.semibold))
+            } else {
+                Text(L10n.format("保留原视频 %lld 个 · 保留压缩版 %lld 个", batch.videos.count - compressedCount, compressedCount))
+                    .font(.subheadline.weight(.semibold))
+                if compressedCount > 0 {
+                    Text(L10n.format("所选版本减少 %@", ByteSizeText.full(savedBytes)))
+                        .font(.caption)
+                        .foregroundStyle(Color.tidyMuted)
+                }
+            }
+            Button {
+                if let next = remaining.first {
+                    comparison = next
+                } else {
+                    saveChoices()
+                }
+            } label: {
+                Text(L10n.text(!remaining.isEmpty ? "继续对比" : compressedCount == 0 ? "保留原视频并完成" : "确认保存"))
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Color.tidyOnAccent)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(Color.tidyAccent, in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
+        .background(Color.tidySurface)
+    }
+
+    private func retentionTitle(_ choice: VideoCompression.RetentionChoice?) -> String {
+        switch choice {
+        case .original: L10n.text("保留原视频")
+        case .compressed: L10n.text("保留压缩版")
+        case nil: L10n.text("对比并选择")
+        }
+    }
+
+    private func failureRows(_ failures: [String: VideoCompression.Failure]) -> some View {
+        ForEach(VideoCompression.Failure.allCases, id: \.self) { reason in
+            let count = failures.values.filter { $0 == reason }.count
+            if count > 0 {
+                LabeledContent {
+                    Text(L10n.format("%lld 个", count))
+                        .foregroundStyle(Color.tidyMuted)
+                } label: {
+                    Text(failureMessage(reason))
+                }
+            }
+        }
+    }
+
     private func resultView(_ report: VideoCompression.BatchReport) -> some View {
         List {
             Section {
                 Label(
-                    L10n.format("已压缩 %lld 个视频", report.saved.count),
+                    L10n.format("已保存 %lld 个压缩视频", report.saved.count),
                     systemImage: report.saved.isEmpty ? "film" : "checkmark.circle.fill"
                 )
                 .foregroundStyle(Color.tidyAccent)
@@ -581,22 +801,16 @@ private struct CompressionSettingsView: View {
                             .foregroundStyle(Color.tidyMuted)
                     }
                 }
+                if keptOriginalCount > 0 {
+                    Text(L10n.format("已保留 %lld 个原视频", keptOriginalCount))
+                        .foregroundStyle(Color.tidyMuted)
+                }
                 if report.cancelled {
-                    Text("已停止压缩")
+                    Text("未完成保存的视频已保留原版。")
                         .foregroundStyle(Color.tidyMuted)
                 }
             }
-            ForEach(VideoCompression.Failure.allCases, id: \.self) { reason in
-                let count = report.failures.values.filter { $0 == reason }.count
-                if count > 0 {
-                    LabeledContent {
-                        Text(L10n.format("%lld 个", count))
-                            .foregroundStyle(Color.tidyMuted)
-                    } label: {
-                        Text(failureMessage(reason))
-                    }
-                }
-            }
+            failureRows(report.failures)
             if !report.saved.isEmpty {
                 Section("压缩后的视频") {
                     ForEach(report.saved, id: \.currentID) { video in
@@ -614,18 +828,70 @@ private struct CompressionSettingsView: View {
     }
 
     private func start() {
-        guard work == nil else { return }
+        guard work == nil, !needsMembershipSync else { return }
+        let reservation: UUID?
+        if remoteConfig.config.purchase.paywallEnabled, !purchaseStore.isPro {
+            guard let available = compressionQuota.reserve(selection.videos.count) else {
+                showsPaywall = true
+                return
+            }
+            reservation = available
+        } else {
+            reservation = nil
+        }
         let settings = options
         work = Task {
-            let result = await VideoCompression.compress(
+            defer {
+                if let reservation { compressionQuota.release(reservation) }
+            }
+            let result = await VideoCompression.prepare(
                 identifiers: selection.videos.map(\.id),
-                options: settings
+                options: settings,
+                maximumVideoCount: reservation == nil ? nil : selection.videos.count,
+                onPrepared: {
+                    if let reservation { compressionQuota.recordSuccessfulCompression(for: reservation) }
+                }
             ) { current, stage in
                 index = current
                 progress = stage
             }
-            report = result
+            if result.videos.isEmpty {
+                keptOriginalCount = selection.videos.count
+                report = VideoCompression.BatchReport(failures: result.failures, cancelled: result.cancelled)
+                result.discard()
+            } else {
+                prepared = result
+                comparison = result.videos.first
+            }
             work = nil
+        }
+    }
+
+    private func saveChoices() {
+        guard work == nil, let prepared,
+              prepared.videos.allSatisfy({ choices[$0.id] != nil }) else { return }
+        guard choices.values.contains(.compressed) else {
+            prepared.discard()
+            self.prepared = nil
+            dismiss()
+            return
+        }
+        let settings = options
+        let accepted = choices
+        isSaving = true
+        index = 0
+        progress = .saving
+        work = Task {
+            let result = await VideoCompression.save(prepared, choices: accepted, options: settings) { current, stage in
+                index = current
+                progress = stage
+            }
+            keptOriginalCount = selection.videos.count - result.saved.count
+            report = result
+            prepared.discard()
+            self.prepared = nil
+            work = nil
+            isSaving = false
             onFinished(result)
         }
     }
@@ -643,6 +909,57 @@ private struct CompressionSettingsView: View {
         case .sourceChanged: "压缩期间视频发生变化"
         case .saveFailed: "保存失败"
         case .filePreparationFailed: "无法准备临时文件"
+        case .freeQuotaExceeded: "视频压缩免费额度不足"
+        }
+    }
+}
+
+@MainActor
+private struct CompressionQuotaNotice: View {
+    let onUpgrade: () -> Void
+    @EnvironmentObject private var purchaseStore: PurchaseStore
+    @EnvironmentObject private var remoteConfig: RemoteConfigStore
+    @EnvironmentObject private var compressionQuota: VideoCompressionQuota
+
+    var body: some View {
+        if remoteConfig.config.purchase.paywallEnabled {
+            VStack(alignment: .leading, spacing: 7) {
+                if !purchaseStore.hasSyncedEntitlements {
+                    HStack(spacing: 8) {
+                        if purchaseStore.isLoading {
+                            ProgressView().controlSize(.small)
+                            Text("正在确认会员状态…")
+                        } else {
+                            Text("暂时无法确认会员状态，请重试。")
+                            Spacer(minLength: 0)
+                            Button("重试") {
+                                Task { await purchaseStore.start() }
+                            }
+                        }
+                    }
+                } else if purchaseStore.isPro {
+                    Label("无限视频压缩", systemImage: "crown.fill")
+                        .foregroundStyle(Color.tidyAccent)
+                } else {
+                    HStack(spacing: 10) {
+                        Text(L10n.format(
+                            "免费压缩剩余 %lld / %lld 条", compressionQuota.remainingCount,
+                            VideoCompressionQuota.freeLimit
+                        ))
+                        Spacer(minLength: 0)
+                        Button("解锁无限压缩", action: onUpgrade)
+                            .foregroundStyle(Color.tidyAccent)
+                    }
+                    Text("成功生成压缩版即计入额度，失败或未完成的压缩不扣额度。")
+                        .font(.caption)
+                        .foregroundStyle(Color.tidyMuted)
+                }
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Color.tidyInk)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 12))
         }
     }
 }

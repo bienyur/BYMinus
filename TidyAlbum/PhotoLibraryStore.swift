@@ -260,17 +260,13 @@ enum AssetStorage {
     }
 
     private static func byteSize(of resource: PHAssetResource) -> Int64? {
-        if #available(iOS 27.0, *) {
-            guard let bytes = resource.dataSize, bytes > 0 else { return nil }
-            return Int64(bytes)
-        }
         guard let bytes = (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value, bytes > 0 else {
             return nil
         }
         return bytes
     }
 
-    /// 旧系统的文件大小、本机可用性沿用图库原有的资源查询方式。
+    /// 文件大小、本机可用性沿用图库原有的资源查询方式。
     static func info(of asset: PHAsset) -> AssetStorageInfo {
         let resources = PHAssetResource.assetResources(for: asset)
 
@@ -363,7 +359,7 @@ enum ByteSizeText {
 @MainActor
 final class PhotoLibraryStore: ObservableObject {
     enum DeletionResult {
-        case success(shouldRequestReview: Bool)
+        case success(deletedAssetIdentifiers: Set<String>)
         case failed
     }
 
@@ -396,7 +392,9 @@ final class PhotoLibraryStore: ObservableObject {
     /// 刻意只存在本地 UserDefaults，卸载重装即归零，额度随之恢复。
     @Published private(set) var quotaDeletedCount = 0
     @Published private(set) var quotaReleasedBytes: Int64 = 0
+    @Published private var keptQuotaUsage = KeptQuotaUsage()
     @Published private(set) var hasClaimedReviewReward = false
+    @Published private(set) var hasRequestedReview = false
     @Published private(set) var isLoading = false
     @Published private(set) var isScanning = false
     @Published private(set) var hasLoaded = false
@@ -408,6 +406,7 @@ final class PhotoLibraryStore: ObservableObject {
 
     private let imageManager = PHCachingImageManager()
     private let defaults = UserDefaults.standard
+    private let reviewRequestGate = ReviewRequestGate()
     private let batchSize = 120
     /// 封面从合集最前面这么多张里随机挑，免得每次打开都是同一张
     private let coverCandidateLimit = 8
@@ -426,7 +425,6 @@ final class PhotoLibraryStore: ObservableObject {
     private let keptKey = "tidyAlbum.keptAssetIdentifiers"
     private let pendingKey = "tidyAlbum.pendingAssetIdentifiers"
     private let deletedCountKey = "tidyAlbum.deletedAssetCount"
-    private let firstDeletionReviewScheduledKey = "tidyAlbum.firstDeletionReviewScheduled"
     private let releasedBytesKey = "tidyAlbum.releasedBytesByMonth"
     private let releasedBreakdownKey = "tidyAlbum.releasedBytesByMonthAndType"
     private let releasedCountKey = "tidyAlbum.deletedCountByMonth"
@@ -437,8 +435,6 @@ final class PhotoLibraryStore: ObservableObject {
     private let quotaDeletedCountKey = "tidyAlbum.quota.deletedCount"
     private let quotaReleasedBytesKey = "tidyAlbum.quota.releasedBytes"
     private let reviewRewardClaimedKey = "tidyAlbum.quota.reviewRewardClaimed"
-    /// 照片盲盒不占免费额度，碰不到额度上的评分提示，所以盲盒里第一次删除成功后单独请求一次评分
-    private let blindBoxReviewRequestedKey = "tidyAlbum.blindBox.reviewRequested"
 
     private var keptIdentifiers: Set<String> = []
     private var pendingIdentifiers: Set<String> = []
@@ -476,6 +472,15 @@ final class PhotoLibraryStore: ObservableObject {
     var quotaReleasedBytesLimit: Int64 {
         FreeQuota.releasedBytes
             + (hasClaimedReviewReward ? FreeQuota.reviewRewardReleasedBytes : 0)
+    }
+
+    var remainingOrganizeQuota: OrganizeFreeQuota {
+        keptQuotaUsage.remainingQuota(
+            countLimit: quotaDeletionLimit,
+            bytesLimit: quotaReleasedBytesLimit,
+            deletedCount: quotaDeletedCount,
+            deletedBytes: quotaReleasedBytes
+        )
     }
 
     func load(scanAfterLoading: Bool = true) async {
@@ -543,6 +548,8 @@ final class PhotoLibraryStore: ObservableObject {
 
         isLoading = false
         hasLoaded = true
+
+        Task { await resolveOrganizeQuotaStorage() }
 
         // Vision 扫描较慢，放在最后，让界面先可用
         if scanAfterLoading { await scanLibraryGroups() }
@@ -1367,12 +1374,13 @@ final class PhotoLibraryStore: ObservableObject {
         }
     }
 
-    func recordDecision(for photo: PhotoItem, delete: Bool) {
+    func recordDecision(for photo: PhotoItem, delete: Bool, countsTowardQuota: Bool = true) {
         guard let identifier = photo.assetIdentifier else { return }
         // 保留改成删除这类改判不算新的一张，整理习惯里只数第一次处理
         let wasReviewed = keptIdentifiers.contains(identifier) || pendingIdentifiers.contains(identifier)
 
         if delete {
+            keptQuotaUsage.remove(identifier: identifier)
             keptIdentifiers.remove(identifier)
             pendingIdentifiers.insert(identifier)
             if !pendingPhotos.contains(where: { $0.assetIdentifier == identifier }) {
@@ -1382,12 +1390,33 @@ final class PhotoLibraryStore: ObservableObject {
             pendingIdentifiers.remove(identifier)
             keptIdentifiers.insert(identifier)
             pendingPhotos.removeAll { $0.assetIdentifier == identifier }
+            if countsTowardQuota {
+                keptQuotaUsage.record(identifier: identifier, byteSize: photo.byteSize)
+                if photo.byteSize <= 0 {
+                    Task { await resolveKeptQuotaStorage(for: [identifier]) }
+                }
+            }
         }
 
         if !wasReviewed { adjustTodayDecisionCount(by: 1) }
+        persistQuotaLedger()
         persistDecisionState()
         updateProgressCounts()
         refreshBlindBoxWidgetAfterDecision(for: identifier)
+    }
+
+    /// 确认删除前等待保留项目的体积补齐，避免快速连按时漏扣空间额度。
+    func resolveOrganizeQuotaStorage() async {
+        await resolveKeptQuotaStorage(for: keptQuotaUsage.unresolvedIdentifiers)
+    }
+
+    private func resolveKeptQuotaStorage(for identifiers: [String]) async {
+        let infos = await AssetStorage.infos(forAssetIdentifiers: identifiers)
+        guard !infos.isEmpty else { return }
+        for (identifier, info) in infos {
+            keptQuotaUsage.resolve(identifier: identifier, byteSize: info.byteSize)
+        }
+        persistQuotaLedger()
     }
 
     func isReviewed(_ photo: PhotoItem) -> Bool {
@@ -1403,11 +1432,13 @@ final class PhotoLibraryStore: ObservableObject {
         }
 
         for video in replacements {
+            keptQuotaUsage.replaceIdentifier(video.originalID, with: video.currentID)
             if keptIdentifiers.remove(video.originalID) != nil {
                 keptIdentifiers.insert(video.currentID)
             }
             pendingIdentifiers.remove(video.originalID)
         }
+        persistQuotaLedger()
         persistDecisionState()
         await load()
     }
@@ -1427,6 +1458,8 @@ final class PhotoLibraryStore: ObservableObject {
         keptIdentifiers.remove(identifier)
         pendingIdentifiers.remove(identifier)
         pendingPhotos.removeAll { $0.assetIdentifier == identifier }
+        keptQuotaUsage.remove(identifier: identifier)
+        persistQuotaLedger()
         persistDecisionState()
         updateProgressCounts()
         refreshBlindBoxWidgetAfterDecision(for: identifier)
@@ -1440,13 +1473,13 @@ final class PhotoLibraryStore: ObservableObject {
     ) {
         let identifiers = photos.compactMap(\.assetIdentifier)
         guard !identifiers.isEmpty else {
-            completion(.success(shouldRequestReview: false))
+            completion(.success(deletedAssetIdentifiers: []))
             return
         }
 
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
         guard assets.count > 0 else {
-            completion(.success(shouldRequestReview: false))
+            completion(.success(deletedAssetIdentifiers: []))
             return
         }
 
@@ -1480,25 +1513,11 @@ final class PhotoLibraryStore: ObservableObject {
                 }
 
                 guard let self else {
-                    completion(.success(shouldRequestReview: false))
+                    completion(.success(deletedAssetIdentifiers: []))
                     return
                 }
 
-                var isFirstDeletion = self.defaults.integer(forKey: self.deletedCountKey) == 0
-#if DEBUG
-                // 调试里重置过评分状态时，删过东西也当作「首次删除」，方便反复测评分弹窗
-                isFirstDeletion = isFirstDeletion || self.isDebugReviewPromptArmed
-#endif
-                let shouldRequestReview = isFirstDeletion
-                    && !self.defaults.bool(forKey: self.firstDeletionReviewScheduledKey)
-                if shouldRequestReview {
-                    self.defaults.set(true, forKey: self.firstDeletionReviewScheduledKey)
-#if DEBUG
-                    self.isDebugReviewPromptArmed = false
-#endif
-                }
-
-                let deletedIDs = Set(identifiers)
+                let deletedIDs = Set(assetArray.map(\.localIdentifier))
                 self.keptIdentifiers.subtract(deletedIDs)
                 self.pendingIdentifiers.subtract(deletedIDs)
                 self.deletedCount += deletedIDs.count
@@ -1510,11 +1529,14 @@ final class PhotoLibraryStore: ObservableObject {
                 self.pruneGroups(removingIdentifiers: deletedIDs)
                 self.pruneTimeBuckets(removingIdentifiers: deletedIDs)
                 self.recordRelease(releaseBreakdown, deletedCount: deletedIDs.count)
+                for identifier in deletedIDs {
+                    self.keptQuotaUsage.remove(identifier: identifier)
+                }
                 if countsTowardQuota {
                     self.quotaDeletedCount += deletedIDs.count
                     self.quotaReleasedBytes += max(freedBytes, 0)
-                    self.persistQuotaLedger()
                 }
+                self.persistQuotaLedger()
                 self.persistDecisionState()
                 self.updateProgressCounts()
 
@@ -1532,7 +1554,7 @@ final class PhotoLibraryStore: ObservableObject {
                 self.libraryCount = updatedAssets.count
                 self.homeCollections = self.makeHomeCollections()
                 self.currentMonthAddedCount = self.countAddedInCurrentMonth(from: updatedAssets)
-                completion(.success(shouldRequestReview: shouldRequestReview))
+                completion(.success(deletedAssetIdentifiers: deletedIDs))
             }
         }
     }
@@ -1996,6 +2018,9 @@ final class PhotoLibraryStore: ObservableObject {
         keptIdentifiers = Set(defaults.stringArray(forKey: keptKey) ?? [])
         pendingIdentifiers = Set(defaults.stringArray(forKey: pendingKey) ?? [])
         deletedCount = defaults.integer(forKey: deletedCountKey)
+        AppIconMilestones(defaults: defaults).record(
+            organizedCount: keptIdentifiers.union(pendingIdentifiers).count + deletedCount
+        )
         releasedBytesByMonth = defaults.dictionary(forKey: releasedBytesKey) as? [String: Int] ?? [:]
         releasedBreakdownByMonth = defaults.dictionary(forKey: releasedBreakdownKey) as? [String: [String: Int]] ?? [:]
         releasedCountByMonth = defaults.dictionary(forKey: releasedCountKey) as? [String: Int] ?? [:]
@@ -2008,18 +2033,26 @@ final class PhotoLibraryStore: ObservableObject {
     private func restoreQuotaLedger() {
         quotaDeletedCount = defaults.integer(forKey: quotaDeletedCountKey)
         quotaReleasedBytes = Int64(defaults.integer(forKey: quotaReleasedBytesKey))
+        keptQuotaUsage = KeptQuotaUsage(
+            defaults: defaults,
+            previouslyKeptIdentifiers: keptIdentifiers,
+            exemptIdentifiers: Set(defaults.stringArray(forKey: blindBoxIdentifiersKey) ?? [])
+        )
+        keptQuotaUsage.persist(to: defaults)
         hasClaimedReviewReward = defaults.bool(forKey: reviewRewardClaimedKey)
+        hasRequestedReview = reviewRequestGate.hasRequestedReview
     }
 
     private func persistQuotaLedger() {
         defaults.set(quotaDeletedCount, forKey: quotaDeletedCountKey)
         defaults.set(Int(quotaReleasedBytes), forKey: quotaReleasedBytesKey)
+        keptQuotaUsage.persist(to: defaults)
     }
 
-    /// 盲盒里删除成功后调用：第一次返回 true（该弹评分了）并记下来，之后都返回 false
-    func consumeBlindBoxReviewRequest() -> Bool {
-        guard !defaults.bool(forKey: blindBoxReviewRequestedKey) else { return false }
-        defaults.set(true, forKey: blindBoxReviewRequestedKey)
+    /// 唯一的评分资格入口，由主线程在实际调用系统评分前消费。
+    func consumeReviewRequest() -> Bool {
+        guard reviewRequestGate.consumeRequest() else { return false }
+        hasRequestedReview = true
         return true
     }
 
@@ -2033,24 +2066,19 @@ final class PhotoLibraryStore: ObservableObject {
     }
 
 #if DEBUG
-    /// 重置评分状态后，下一次确认删除不看历史删除数，照样弹一次系统评分框。只在内存里，重启 App 后失效
-    private var isDebugReviewPromptArmed = false
-
-    /// 调试用：把「是否评分过」恢复成没评过——
-    /// 评分换额度可以重新领，首次删除后的系统评分框会在下一次确认删除后再弹一次，
-    /// 照片盲盒第一次删除后的评分也会再弹。删除统计和额度不动
+    /// 调试用：清除统一评分标记和奖励领取状态，删除统计与额度消耗不动。
     func resetReviewState() {
+        reviewRequestGate.reset()
+        hasRequestedReview = false
         hasClaimedReviewReward = false
         defaults.removeObject(forKey: reviewRewardClaimedKey)
-        defaults.removeObject(forKey: firstDeletionReviewScheduledKey)
-        defaults.removeObject(forKey: blindBoxReviewRequestedKey)
-        isDebugReviewPromptArmed = true
     }
 
     /// 调试时不用卸载重装也能把额度归零。
     func resetQuotaLedger() {
         quotaDeletedCount = 0
         quotaReleasedBytes = 0
+        keptQuotaUsage = KeptQuotaUsage()
         hasClaimedReviewReward = false
         defaults.removeObject(forKey: reviewRewardClaimedKey)
         persistQuotaLedger()
@@ -2071,6 +2099,7 @@ final class PhotoLibraryStore: ObservableObject {
         keptCount = keptIdentifiers.count
         pendingCount = pendingIdentifiers.count
         reviewedCount = keptIdentifiers.union(pendingIdentifiers).count + deletedCount
+        AppIconMilestones(defaults: defaults).record(organizedCount: reviewedCount)
         rebuildYearProgress()
     }
 

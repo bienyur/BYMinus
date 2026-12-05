@@ -6,14 +6,19 @@ private struct PhotoSearchRequest: Equatable {
     let scope: PhotoSearchScope
 }
 
-struct PhotoSearchView: View {
+struct PhotoSearchView<QuotaPrompt: View>: View {
     @ObservedObject var photoLibrary: PhotoLibraryStore
-    let onDecision: (PhotoItem, SwipeDecision) -> Void
+    let onDecision: (PhotoItem, SwipeDecision) -> OrganizeFreeQuota?
     let onUndoDecision: (PhotoItem) -> Void
     let onDeleteSession: ([PhotoItem], @escaping (OrganizeDeletionResult) -> Void) -> Void
     let onBack: () -> Void
-    /// 透传给整理页做额度提醒。搜索页的整理是自己弹的全屏页，根视图的评分弹窗盖不上去，只用轻提示
+    @Binding var showsOrganizer: Bool
+    @Binding var showPaywall: Bool
+    let paywallEntryReason: String
+    let quotaPrompt: QuotaPrompt
     var freeQuota: OrganizeFreeQuota? = nil
+    var finishOrganizingRequest = 0
+    var onReachFreeQuota: ((_ exceeded: Bool) -> Bool)? = nil
 
     @State private var query = ""
     @State private var request: PhotoSearchRequest?
@@ -21,7 +26,6 @@ struct PhotoSearchView: View {
     @State private var hasSearched = false
     @State private var organizeQueue: [PhotoItem] = []
     @State private var organizeTotalCount = 0
-    @State private var showsOrganizer = false
     @State private var handledSearchPhotoIDs: Set<String> = []
     @State private var scope = PhotoSearchScope()
     @State private var showsScopeSettings = false
@@ -55,7 +59,7 @@ struct PhotoSearchView: View {
                 albums: photoLibrary.albums,
                 onDecision: { photo, decision in
                     handledSearchPhotoIDs.insert(photo.id)
-                    onDecision(photo, decision)
+                    return onDecision(photo, decision)
                 },
                 onUndoDecision: { photo in
                     handledSearchPhotoIDs.remove(photo.id)
@@ -70,8 +74,15 @@ struct PhotoSearchView: View {
                 },
                 onDeleteSession: onDeleteSession,
                 onClose: { showsOrganizer = false },
-                freeQuota: freeQuota
+                freeQuota: freeQuota,
+                finishOrganizingRequest: finishOrganizingRequest,
+                onReachFreeQuota: onReachFreeQuota
             )
+            .modifier(OrganizeQuotaPrompts(
+                showPaywall: $showPaywall,
+                paywallEntryReason: paywallEntryReason,
+                prompt: quotaPrompt
+            ))
         }
         .sheet(isPresented: $showsScopeSettings, onDismiss: refreshSearchForScope) {
             PhotoSearchScopeSettingsView(

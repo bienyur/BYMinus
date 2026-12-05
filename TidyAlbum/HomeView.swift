@@ -82,9 +82,9 @@ struct HomeView: View {
                 groupsHeader
                 groupsContent
                 albumsEntry
+                videoCompressionEntry
                 PrivacyFootnote()
                     .padding(.top, 4)
-                videoCompressionEntry
             }
             .padding(.horizontal, 18)
             .padding(.top, 10)

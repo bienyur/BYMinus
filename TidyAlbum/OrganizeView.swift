@@ -31,15 +31,9 @@ enum OrganizeQueueSource {
 }
 
 enum OrganizeDeletionResult {
-    case success
+    case success(deletedPhotos: [PhotoItem])
     case failed
     case quotaExceeded
-}
-
-/// 免费用户这一轮还能确认删除多少：张数和字节两个上限，哪个先碰到算哪个
-struct OrganizeFreeQuota: Equatable {
-    let remainingCount: Int
-    let remainingBytes: Int64
 }
 
 /// 统一的整理页：顶部是这张照片的信息，中间是图片，底部是撤回、删除、保留、添加
@@ -49,7 +43,8 @@ struct OrganizeView: View {
     let progressTotalCount: Int
     let reviewedCount: Int
     let albums: [PhotoAlbum]
-    let onDecision: (PhotoItem, SwipeDecision) -> Void
+    /// 返回落账后的最新额度，让最后一张也能立即触发额度提示。
+    let onDecision: (PhotoItem, SwipeDecision) -> OrganizeFreeQuota?
     let onUndoDecision: (PhotoItem) -> Void
     /// 队列即将用完时在当前页内续批，返回新队列的照片数。
     let onLoadNextBatch: () async -> Int
@@ -60,14 +55,16 @@ struct OrganizeView: View {
     /// 只确认删除这一轮标记的项目，历史待删除项目不在这个范围里。
     let onDeleteSession: ([PhotoItem], @escaping (OrganizeDeletionResult) -> Void) -> Void
     let onClose: () -> Void
-    /// 免费用户剩余的删除额度；会员、照片盲盒（不占额度）时为 nil，整理页就不做额度提醒
+    /// 免费用户剩余的整理额度（已扣除保留和确认删除）；会员、照片盲盒时为 nil。
     var freeQuota: OrganizeFreeQuota? = nil
-    /// 这一轮标记删除用满免费额度时调用，参数表示是否已经超出（额度本来就用光了）。
-    /// 返回 true 表示上层弹了评分领额度的提示；返回 false 或没传时，整理页自己弹一条轻提示
+    var finishOrganizingRequest = 0
+    /// 保留和标记删除合计用满免费额度时调用，参数表示是否已经超出。
+    /// 返回 true 表示上层弹出了奖励或升级提示；返回 false 或没传时，整理页自己弹一条轻提示。
     var onReachFreeQuota: ((_ exceeded: Bool) -> Bool)? = nil
 
     @State private var dragOffset: CGSize = .zero
     @State private var isAnimatingOut = false
+    @State private var shouldFinishOrganizing = false
     /// 已做过的决定，越靠后越新
     @State private var history: [OrganizeDecision] = []
     @State private var isAlbumPickerPresented = false
@@ -137,10 +134,11 @@ struct OrganizeView: View {
                 OrganizeDeletionReviewView(
                     photos: sessionDeletedPhotos,
                     pendingBytes: sessionDeleteBytes.values.reduce(0, +),
+                    quotaNotice: deletionQuotaNotice,
                     isDeleting: isDeletingSession,
                     onRestore: restoreFromDeletionReview,
                     onDelete: { deleteReviewedSession(finishedQueue: finishedQueue) },
-                    onLater: { presentSummary(finishedQueue: finishedQueue, deletionConfirmed: false) }
+                    onLater: { presentSummary(finishedQueue: finishedQueue) }
                 )
                 .transition(.asymmetric(
                     insertion: .opacity.combined(with: .move(edge: .trailing)),
@@ -149,7 +147,7 @@ struct OrganizeView: View {
                 .zIndex(1)
             } else {
                 FullScreenSwipeView(
-                    photos: Array(inbox.prefix(2)),
+                    photos: Array(inbox.prefix(OrganizeImagePrefetcher.windowSize)),
                     progress: progress,
                     dragOffset: $dragOffset,
                     isAnimatingOut: isAnimatingOut,
@@ -212,24 +210,55 @@ struct OrganizeView: View {
             guard !Task.isCancelled else { return }
             hint = nil
         }
-        .onChange(of: sessionDeleteBytes) { values in
+        .onChange(of: sessionDeleteBytes) { [previous = sessionDeleteBytes] values in
             // 体积是后台补齐的，补齐后可能刚好碰到字节上限
-            checkFreeQuota(justDeleted: false)
+            checkFreeQuota(freeQuota, justReviewed: values.count > previous.count)
             guard var updated = summary else { return }
-            updated.pendingBytes = values.values.reduce(0, +)
+            updated.pendingBytes = updated.pendingPhotoIDs.reduce(0) { $0 + max(values[$1] ?? 0, 0) }
             summary = updated
         }
-        // 只在额度变多时提示（领到了评分奖励）；确认删除后额度变少不用说
-        .onChange(of: freeQuota?.remainingCount ?? 0) { [previous = freeQuota?.remainingCount ?? 0] remaining in
-            guard remaining > previous, hasNotifiedFreeQuota else { return }
-            hasNotifiedFreeQuota = false
-            hint = ToastMessage(L10n.text("额度已到账，可以接着整理了"))
+        .onChange(of: freeQuota) { [previous = freeQuota] quota in
+            guard let quota, let previous else { return }
+            if (quota.countLimit ?? 0) > (previous.countLimit ?? 0) {
+                guard hasNotifiedFreeQuota else { return }
+                hasNotifiedFreeQuota = false
+                hint = ToastMessage(L10n.text("额度已到账，可以接着整理了"))
+            } else if quota.remainingCount < previous.remainingCount || quota.remainingBytes < previous.remainingBytes {
+                // 保留已经写入全局账本；这里只叠加本轮尚未确认删除的项目，不能重复扣保留。
+                checkFreeQuota(quota, justReviewed: true)
+            }
+        }
+        .onChange(of: finishOrganizingRequest) { _ in
+            shouldFinishOrganizing = true
+            finishOrganizingIfReady()
+        }
+        .onChange(of: isAnimatingOut) { animating in
+            if !animating { finishOrganizingIfReady() }
         }
     }
 
-    /// 每标记一张删除就对照一次免费额度：快到时轻提示还剩几张，正好用满时交给上层弹评分领额度，
-    /// 而不是等用户整理完一大堆、确认删除时才被拦下
-    private func checkFreeQuota(justDeleted: Bool) {
+    private func finishOrganizingIfReady() {
+        guard shouldFinishOrganizing, !isAnimatingOut else { return }
+        shouldFinishOrganizing = false
+        hint = nil
+        presentCompletion(finishedQueue: inbox.isEmpty)
+    }
+
+    private var deletionQuotaNotice: String? {
+        guard let freeQuota else { return nil }
+        let allowed = freeQuota.allowedItems(from: sessionDeletedPhotos) { photo in
+            sessionDeleteBytes[photo.id] ?? photo.byteSize
+        }
+        guard allowed.count < sessionDeletedPhotos.count else { return nil }
+        return L10n.format(
+            "当前免费额度可删除 %lld 项，其余 %lld 项会保留在待删除。",
+            allowed.count,
+            sessionDeletedPhotos.count - allowed.count
+        )
+    }
+
+    /// 保留或标记删除都会检查额度；保留体积异步补齐后也会重新检查。
+    private func checkFreeQuota(_ freeQuota: OrganizeFreeQuota?, justReviewed: Bool) {
         guard let freeQuota, summary == nil, deletionReviewFinishedQueue == nil else { return }
         let stagedCount = sessionDeletedPhotos.count
         let stagedBytes = sessionDeleteBytes.values.reduce(0, +)
@@ -244,7 +273,7 @@ struct OrganizeView: View {
             if onReachFreeQuota?(exceeded) != true {
                 hint = ToastMessage(L10n.text("免费额度已用满，再标记的会先留在待删除"))
             }
-        } else if justDeleted {
+        } else if justReviewed {
             let left = freeQuota.remainingCount - stagedCount
             if left <= 3 {
                 hint = ToastMessage(L10n.format("免费额度还剩 %lld 张", left))
@@ -298,9 +327,9 @@ struct OrganizeView: View {
             }
 
             if let removedPhoto {
-                onDecision(removedPhoto, decision)
+                let updatedQuota = onDecision(removedPhoto, decision)
                 feedback.impactOccurred(intensity: decision == .delete ? 0.9 : 0.7)
-                if decision == .delete { checkFreeQuota(justDeleted: true) }
+                checkFreeQuota(updatedQuota, justReviewed: true)
 
                 // 不等当前批次见底才加载；用户继续滑动时后台已经把下一批接上。
                 Task { await loadMoreIfNeeded() }
@@ -386,7 +415,7 @@ struct OrganizeView: View {
         }
 
         guard !sessionDeletedPhotos.isEmpty else {
-            presentSummary(finishedQueue: finishedQueue, deletionConfirmed: false)
+            presentSummary(finishedQueue: finishedQueue)
             return
         }
 
@@ -395,15 +424,19 @@ struct OrganizeView: View {
         }
     }
 
-    private func presentSummary(finishedQueue: Bool, deletionConfirmed: Bool) {
+    private func presentSummary(finishedQueue: Bool, deletedPhotos: [PhotoItem] = []) {
         let reviewed = sessionKeptCount + sessionDeletedPhotoIDs.count
+        let deletedIDs = Set(deletedPhotos.map(\.id))
+        let remainingPhotos = sessionDeletedPhotos.filter { !deletedIDs.contains($0.id) }
 
         let value = OrganizeSessionSummary(
             reviewedCount: reviewed,
             keptCount: sessionKeptCount,
-            pendingCount: sessionDeletedPhotoIDs.count,
-            pendingBytes: sessionDeleteBytes.values.reduce(0, +),
-            deletionConfirmed: deletionConfirmed,
+            pendingCount: remainingPhotos.count,
+            pendingPhotoIDs: Set(remainingPhotos.map(\.id)),
+            pendingBytes: remainingPhotos.reduce(0) { $0 + (sessionDeleteBytes[$1.id] ?? $1.byteSize) },
+            deletedCount: deletedPhotos.count,
+            deletedBytes: deletedPhotos.reduce(0) { $0 + max($1.byteSize, 0) },
             elapsedSeconds: max(Date().timeIntervalSince(sessionStartedAt), 1),
             finishedQueue: finishedQueue,
             completionTitle: finishedQueue ? source.completionTitle : nil
@@ -431,7 +464,7 @@ struct OrganizeView: View {
         onUndoDecision(photo)
 
         if sessionDeletedPhotos.isEmpty {
-            presentSummary(finishedQueue: false, deletionConfirmed: false)
+            presentSummary(finishedQueue: false)
         }
     }
 
@@ -442,12 +475,12 @@ struct OrganizeView: View {
         onDeleteSession(photos) { result in
             isDeletingSession = false
             switch result {
-            case .success:
-                presentSummary(finishedQueue: finishedQueue, deletionConfirmed: true)
+            case let .success(deletedPhotos):
+                presentSummary(finishedQueue: finishedQueue, deletedPhotos: deletedPhotos)
             case .failed:
                 hint = ToastMessage("删除失败，请检查照片权限")
             case .quotaExceeded:
-                // 评分奖励弹窗或付费页已由上层盖在整理页之上，这里不再弹提示，免得压在遮罩下面
+                // 额度相关提示由上层展示；取消或领取奖励后留在确认页。
                 break
             }
         }
@@ -485,8 +518,10 @@ private struct OrganizeSessionSummary: Equatable {
     let reviewedCount: Int
     let keptCount: Int
     let pendingCount: Int
+    let pendingPhotoIDs: Set<String>
     var pendingBytes: Int64
-    let deletionConfirmed: Bool
+    let deletedCount: Int
+    let deletedBytes: Int64
     let elapsedSeconds: TimeInterval
     let finishedQueue: Bool
     let completionTitle: String?
@@ -506,6 +541,7 @@ private struct OrganizeSessionSummary: Equatable {
 private struct OrganizeDeletionReviewView: View {
     let photos: [PhotoItem]
     let pendingBytes: Int64
+    let quotaNotice: String?
     let isDeleting: Bool
     let onRestore: (PhotoItem) -> Void
     let onDelete: () -> Void
@@ -541,6 +577,13 @@ private struct OrganizeDeletionReviewView: View {
                     }
                     .font(.system(size: 14, weight: .bold, design: .rounded))
                     .foregroundStyle(Color.tidyAccent)
+
+                    if let quotaNotice {
+                        Label(quotaNotice, systemImage: "exclamationmark.circle")
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Color.tidyAmber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
 
                     LazyVGrid(columns: columns, spacing: 10) {
                         ForEach(photos) { photo in
@@ -693,12 +736,22 @@ private struct OrganizeSummaryView: View {
                                 label: "已保留",
                                 tint: .tidyKeep
                             )
-                            summaryMetric(
-                                symbol: "trash.circle.fill",
-                                value: summary.pendingCount.formatted(),
-                                label: summary.deletionConfirmed ? "已删除" : "待删除",
-                                tint: .tidyDanger
-                            )
+                            if summary.deletedCount > 0 {
+                                summaryMetric(
+                                    symbol: "trash.circle.fill",
+                                    value: summary.deletedCount.formatted(),
+                                    label: "已删除",
+                                    tint: .tidyDanger
+                                )
+                            }
+                            if summary.pendingCount > 0 || summary.deletedCount == 0 {
+                                summaryMetric(
+                                    symbol: "tray.full.fill",
+                                    value: summary.pendingCount.formatted(),
+                                    label: "待删除",
+                                    tint: .tidyAmber
+                                )
+                            }
                         }
 
                         HStack(spacing: 12) {
@@ -710,11 +763,7 @@ private struct OrganizeSummaryView: View {
                                     .font(.system(size: 18, weight: .bold, design: .rounded))
                                     .foregroundStyle(Color.tidyInk)
                                     .contentTransition(.numericText())
-                                Text(L10n.text(summary.pendingCount == 0
-                                               ? "这次全部选择了保留"
-                                               : (summary.deletionConfirmed
-                                                  ? "已移入最近删除，可在系统相册恢复"
-                                                  : "前往待删除页确认后才会清理")))
+                                Text(storageSummaryDetail)
                                     .font(.system(size: 13, weight: .medium, design: .rounded))
                                     .foregroundStyle(Color.tidyMuted)
                             }
@@ -772,14 +821,24 @@ private struct OrganizeSummaryView: View {
     }
 
     private var storageSummaryTitle: String {
+        if summary.deletedCount > 0 {
+            return summary.deletedBytes > 0
+                ? L10n.format("已释放 %@", ByteSizeText.full(summary.deletedBytes))
+                : L10n.text("已完成删除")
+        }
         if summary.pendingCount == 0 { return L10n.text("没有待删除项目") }
         if summary.pendingBytes == 0 {
-            return L10n.text(summary.deletionConfirmed ? "已完成删除" : "正在计算预计空间…")
+            return L10n.text("正在计算预计空间…")
         }
-        return L10n.format(
-            summary.deletionConfirmed ? "已释放 %@" : "预计可释放 %@",
-            ByteSizeText.full(summary.pendingBytes)
-        )
+        return L10n.format("预计可释放 %@", ByteSizeText.full(summary.pendingBytes))
+    }
+
+    private var storageSummaryDetail: String {
+        if summary.deletedCount > 0, summary.pendingCount > 0 {
+            return L10n.format("其余 %lld 项已保留在待删除，升级后可继续删除", summary.pendingCount)
+        }
+        if summary.deletedCount > 0 { return L10n.text("已移入最近删除，可在系统相册恢复") }
+        return L10n.text(summary.pendingCount == 0 ? "这次全部选择了保留" : "前往待删除页确认后才会清理")
     }
 
     private func summaryMetric(symbol: String, value: String, label: String, tint: Color) -> some View {
