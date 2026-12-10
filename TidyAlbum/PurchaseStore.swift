@@ -95,11 +95,7 @@ private enum PaywallMetadataKey {
     static let recommended = "recommended"
 }
 
-/// 免费版删除额度上限，仅成功确认删除的项目消耗张数和体积；保留不计额度。
-enum FreeQuota {
-    static let deletionCount = FreeQuotaLimits.standard.count
-    static let releasedBytes = FreeQuotaLimits.standard.bytes
-
+extension FreeQuota {
     static var summaryText: String {
         L10n.format("%lld 张或 %@", deletionCount, ByteSizeText.full(releasedBytes))
     }

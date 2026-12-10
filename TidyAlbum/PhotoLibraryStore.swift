@@ -269,7 +269,6 @@ final class PhotoLibraryStore: ObservableObject {
     /// 刻意只存在本地 UserDefaults，卸载重装即归零，额度随之恢复。
     @Published private(set) var quotaDeletedCount = 0
     @Published private(set) var quotaReleasedBytes: Int64 = 0
-    @Published private var freeQuotaLimits = FreeQuotaLimits.standard
     @Published private(set) var hasRequestedReview = false
     @Published private(set) var isLoading = false
     @Published private(set) var isScanning = false
@@ -347,11 +346,11 @@ final class PhotoLibraryStore: ObservableObject {
     }
 
     var quotaDeletionLimit: Int {
-        freeQuotaLimits.count
+        FreeQuota.deletionCount
     }
 
     var quotaReleasedBytesLimit: Int64 {
-        freeQuotaLimits.bytes
+        FreeQuota.releasedBytes
     }
 
     var remainingOrganizeQuota: OrganizeFreeQuota {
@@ -2063,7 +2062,6 @@ final class PhotoLibraryStore: ObservableObject {
         // 旧版保留计费记录已废弃，历史保留项目不再占用额度；保留状态仍单独保存。
         defaults.removeObject(forKey: "tidyAlbum.quota.keptBytesByIdentifier")
         hasRequestedReview = reviewRequestGate.hasRequestedReview
-        freeQuotaLimits = FreeQuotaLimits.restored(defaults: defaults)
     }
 
     private func persistQuotaLedger() {
@@ -2089,8 +2087,6 @@ final class PhotoLibraryStore: ObservableObject {
     func resetQuotaLedger() {
         quotaDeletedCount = 0
         quotaReleasedBytes = 0
-        FreeQuotaLimits.reset(defaults: defaults)
-        freeQuotaLimits = .standard
         persistQuotaLedger()
     }
 #endif

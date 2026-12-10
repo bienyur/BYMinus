@@ -5,8 +5,7 @@ struct ReviewRequestGate {
     private static let requestedKey = "tidyAlbum.review.requested"
     private static let legacyKeys = [
         "tidyAlbum.firstDeletionReviewScheduled",
-        "tidyAlbum.blindBox.reviewRequested",
-        "tidyAlbum.quota.reviewRewardClaimed"
+        "tidyAlbum.blindBox.reviewRequested"
     ]
     private let defaults: UserDefaults
 

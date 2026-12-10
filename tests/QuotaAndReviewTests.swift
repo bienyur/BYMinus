@@ -10,18 +10,18 @@ enum QuotaAndReviewTests {
 
     static func main() {
         checkDeletionOnlyQuota()
-        checkLocalAllowanceMigration()
+        checkFixedFreeQuota()
         checkQuotaUsageSummary()
         checkDeletionNotices()
         let items = (0..<80).map { Item(id: $0, bytes: 1_048_576) }
-        let partialQuota = OrganizeFreeQuota(remainingCount: 70, remainingBytes: 300 * 1_048_576)
+        let partialQuota = OrganizeFreeQuota(remainingCount: FreeQuota.deletionCount, remainingBytes: FreeQuota.releasedBytes)
         let allowed = partialQuota.allowedItems(from: items, byteSize: \.bytes)
-        precondition(allowed.map(\.id) == Array(0..<70))
-        precondition(items.filter { item in !allowed.contains { $0.id == item.id } }.count == 10)
+        precondition(allowed.map(\.id) == Array(0..<20))
+        precondition(items.filter { item in !allowed.contains { $0.id == item.id } }.count == 60)
 
         // 以前已经删除的部分仍然占额度，部分删除不重置账本。
-        precondition(OrganizeFreeQuota(remainingCount: 50, remainingBytes: 250 * 1_048_576)
-            .allowedItems(from: items, byteSize: \.bytes).count == 50)
+        precondition(OrganizeFreeQuota(remainingCount: 15, remainingBytes: 95 * 1_048_576)
+            .allowedItems(from: items, byteSize: \.bytes).count == 15)
 
         let mixed = [Item(id: 0, bytes: 200), Item(id: 1, bytes: 60), Item(id: 2, bytes: 40), Item(id: 3, bytes: 1)]
         precondition(OrganizeFreeQuota(remainingCount: 3, remainingBytes: 100)
@@ -63,8 +63,7 @@ enum QuotaAndReviewTests {
         precondition(!gate.hasRequestedReview)
         precondition(gate.consumeRequest())
 
-        for key in ["tidyAlbum.firstDeletionReviewScheduled", "tidyAlbum.blindBox.reviewRequested",
-                    "tidyAlbum.quota.reviewRewardClaimed"] {
+        for key in ["tidyAlbum.firstDeletionReviewScheduled", "tidyAlbum.blindBox.reviewRequested"] {
             let legacy = MemoryDefaults()
             legacy.set(true, forKey: key)
             let migrated = ReviewRequestGate(defaults: legacy)
@@ -75,7 +74,7 @@ enum QuotaAndReviewTests {
             migrated.reset()
             precondition(migrated.consumeRequest())
         }
-        print("PASS: accurate used/total/pending quota display, deletion-only count/byte quota, no notices for keep-only sessions including exhausted quota, deletion threshold/size-resolution notices, preserved allowance migration, partial deletion, 1,000 quota cases, unified review gate")
+        print("PASS: accurate used/total/pending quota display, deletion-only count/byte quota, no notices for keep-only sessions including exhausted quota, deletion threshold/size-resolution notices, fixed allowances despite obsolete preferences, partial deletion, 1,000 quota cases, unified review gate")
     }
 
     private static func checkDeletionOnlyQuota() {
@@ -95,48 +94,48 @@ enum QuotaAndReviewTests {
         precondition(overLimit.remainingCount == 0 && overLimit.remainingBytes == 0)
         precondition(OrganizeFreeQuota.remaining(countLimit: 4, bytesLimit: 100, deletedCount: -1, deletedBytes: -1) == full)
 
-        // 历史已发放额度只改变本地上限，已成功删除的消耗继续保留。
-        let preserved = OrganizeFreeQuota.remaining(countLimit: 54, bytesLimit: 300, deletedCount: 2, deletedBytes: 30)
-        precondition(preserved.remainingCount == used.remainingCount + 50)
-        precondition(preserved.remainingBytes == used.remainingBytes + 200)
     }
 
-    private static func checkLocalAllowanceMigration() {
-        let fresh = MemoryDefaults()
-        precondition(FreeQuotaLimits.restored(defaults: fresh) == .standard)
-        let review = ReviewRequestGate(defaults: fresh)
-        precondition(review.consumeRequest())
-        precondition(FreeQuotaLimits.restored(defaults: fresh) == .standard,
-                     "Requesting a rating must never increase allowance")
-        review.reset()
-        precondition(FreeQuotaLimits.restored(defaults: fresh) == .standard)
+    private static func checkFixedFreeQuota() {
+        let defaults = UserDefaults.standard
+        let domain = UserDefaults.argumentDomain
+        let original = defaults.volatileDomain(forName: domain)
+        defer { defaults.setVolatileDomain(original, forName: domain) }
 
-        let existing = MemoryDefaults()
-        let oldKey = "tidyAlbum.quota.reviewRewardClaimed"
-        existing.set(true, forKey: oldKey)
-        existing.set(17, forKey: "tidyAlbum.quota.deletedCount")
-        let previousRequest = ReviewRequestGate(defaults: existing)
-        precondition(previousRequest.hasRequestedReview)
-        let preserved = FreeQuotaLimits.restored(defaults: existing)
-        precondition(preserved.count == 70 && preserved.bytes == 300 * 1_024 * 1_024)
-        precondition(!existing.bool(forKey: oldKey), "The obsolete flag must be removed on migration")
-        precondition(existing.integer(forKey: "tidyAlbum.quota.deletedCount") == 17,
-                     "Migration must preserve recorded usage")
-        for _ in 0..<5 {
-            precondition(FreeQuotaLimits.restored(defaults: existing) == preserved,
-                         "Relaunching must not add allowance again")
+        // Old reward and migrated-allowance preferences must have no effect on the
+        // fixed production limits or the normal rating request record.
+        let oldKeys = ["tidyAlbum.quota.reviewRewardClaimed", "tidyAlbum.quota.preservedAllowance"]
+        for claimed in [false, true] {
+            for migrated in [false, true] {
+                var arguments = original
+                arguments[oldKeys[0]] = claimed
+                arguments[oldKeys[1]] = migrated
+                defaults.setVolatileDomain(arguments, forName: domain)
+                precondition(FreeQuota.deletionCount == 20)
+                precondition(FreeQuota.releasedBytes == 100 * 1_024 * 1_024)
+
+                let remaining = OrganizeFreeQuota.remaining(
+                    countLimit: FreeQuota.deletionCount, bytesLimit: FreeQuota.releasedBytes,
+                    deletedCount: 17, deletedBytes: 10 * 1_024 * 1_024
+                )
+                precondition(remaining.remainingCount == 3 && remaining.remainingBytes == 90 * 1_024 * 1_024)
+                let exhausted = OrganizeFreeQuota.remaining(
+                    countLimit: FreeQuota.deletionCount, bytesLimit: FreeQuota.releasedBytes,
+                    deletedCount: 25, deletedBytes: 120 * 1_024 * 1_024
+                )
+                precondition(exhausted.remainingCount == 0 && exhausted.remainingBytes == 0)
+
+                let record = MemoryDefaults()
+                record.set(claimed, forKey: oldKeys[0])
+                record.set(migrated, forKey: oldKeys[1])
+                let gate = ReviewRequestGate(defaults: record)
+                precondition(!gate.hasRequestedReview, "Obsolete reward records must not migrate into rating state")
+                precondition(gate.consumeRequest())
+                precondition(ReviewRequestGate(defaults: record).hasRequestedReview)
+                precondition(!ReviewRequestGate(defaults: record).consumeRequest())
+                precondition(FreeQuota.deletionCount == 20 && FreeQuota.releasedBytes == 100 * 1_024 * 1_024)
+            }
         }
-        previousRequest.reset()
-        precondition(FreeQuotaLimits.restored(defaults: existing) == preserved,
-                     "Rating history must be independent of preserved allowance")
-        let remaining = OrganizeFreeQuota.remaining(
-            countLimit: preserved.count, bytesLimit: preserved.bytes, deletedCount: 17, deletedBytes: 15
-        )
-        precondition(remaining.remainingCount == 53 && remaining.remainingBytes == preserved.bytes - 15)
-#if DEBUG
-        FreeQuotaLimits.reset(defaults: existing)
-        precondition(FreeQuotaLimits.restored(defaults: existing) == .standard)
-#endif
     }
 
     private static func checkQuotaUsageSummary() {
@@ -155,10 +154,6 @@ enum QuotaAndReviewTests {
         let bytesLimit = DeletionQuotaUsage(countLimit: 20, bytesLimit: 100, usedCount: 5, usedBytes: 100)
         precondition(bytesLimit.isExhausted && !bytesLimit.hasReachedCountLimit && bytesLimit.hasReachedBytesLimit)
 
-        let preserved = DeletionQuotaUsage(countLimit: 70, bytesLimit: 300, usedCount: 20, usedBytes: 100)
-        precondition(!preserved.isExhausted)
-        precondition(preserved.countLimit == 70 && preserved.bytesLimit == 300)
-        precondition(preserved.usedCount == 20 && preserved.usedBytes == 100)
         // 历史用量如果超过当前上限，也如实显示原值。
         let overLimit = DeletionQuotaUsage(countLimit: 20, bytesLimit: 100, usedCount: 25, usedBytes: 120)
         precondition(overLimit.isExhausted && overLimit.usedCount == 25 && overLimit.usedBytes == 120)

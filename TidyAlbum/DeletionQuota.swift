@@ -1,30 +1,9 @@
 import Foundation
 
-/// 新用户使用固定免费上限；已发放的历史额度仅在本地迁移一次。
-struct FreeQuotaLimits: Equatable {
-    let count: Int
-    let bytes: Int64
-
-    static let standard = Self(count: 20, bytes: 100 * 1_024 * 1_024)
-    private static let preserved = Self(count: 70, bytes: 300 * 1_024 * 1_024)
-    private static let preservedKey = "tidyAlbum.quota.preservedAllowance"
-    private static let legacyKey = "tidyAlbum.quota.reviewRewardClaimed"
-
-    static func restored(defaults: UserDefaults = .standard) -> Self {
-        // 只保留升级前已经发放的额度，迁移后删除旧标记；当前版本没有发放入口。
-        if defaults.bool(forKey: legacyKey) {
-            defaults.set(true, forKey: preservedKey)
-            defaults.removeObject(forKey: legacyKey)
-        }
-        return defaults.bool(forKey: preservedKey) ? preserved : standard
-    }
-
-#if DEBUG
-    static func reset(defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: legacyKey)
-        defaults.removeObject(forKey: preservedKey)
-    }
-#endif
+/// 固定免费删除上限，只有已成功确认删除的项目消耗额度。
+enum FreeQuota {
+    static let deletionCount = 20
+    static let releasedBytes: Int64 = 100 * 1_024 * 1_024
 }
 
 /// 提示中的已用额度来自成功删除账本，待确认项目只单独展示。
