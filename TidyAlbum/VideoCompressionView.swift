@@ -10,7 +10,6 @@ private struct CompressionSelection: Identifiable {
 struct VideoCompressionView: View {
     @ObservedObject var photoLibrary: PhotoLibraryStore
     @EnvironmentObject private var purchaseStore: PurchaseStore
-    @EnvironmentObject private var remoteConfig: RemoteConfigStore
     @EnvironmentObject private var compressionQuota: VideoCompressionQuota
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -32,10 +31,10 @@ struct VideoCompressionView: View {
 
     private var hasAccess: Bool { authorization == .authorized || authorization == .limited }
     private var needsMembershipSync: Bool {
-        remoteConfig.config.purchase.paywallEnabled && !purchaseStore.hasSyncedEntitlements
+        !purchaseStore.hasSyncedEntitlements
     }
     private var exceedsFreeQuota: Bool {
-        remoteConfig.config.purchase.paywallEnabled && !purchaseStore.isPro
+        !purchaseStore.isPro
             && selectedIDs.count > compressionQuota.remainingCount
     }
 
@@ -378,7 +377,6 @@ private struct CompressionSettingsView: View {
     @Binding var sizes: [String: Int64]
 
     @EnvironmentObject private var purchaseStore: PurchaseStore
-    @EnvironmentObject private var remoteConfig: RemoteConfigStore
     @EnvironmentObject private var compressionQuota: VideoCompressionQuota
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -399,10 +397,10 @@ private struct CompressionSettingsView: View {
     @State private var showsPaywall = false
 
     private var needsMembershipSync: Bool {
-        remoteConfig.config.purchase.paywallEnabled && !purchaseStore.hasSyncedEntitlements
+        !purchaseStore.hasSyncedEntitlements
     }
     private var exceedsFreeQuota: Bool {
-        remoteConfig.config.purchase.paywallEnabled && !purchaseStore.isPro
+        !purchaseStore.isPro
             && selection.videos.count > compressionQuota.remainingCount
     }
 
@@ -830,7 +828,7 @@ private struct CompressionSettingsView: View {
     private func start() {
         guard work == nil, !needsMembershipSync else { return }
         let reservation: UUID?
-        if remoteConfig.config.purchase.paywallEnabled, !purchaseStore.isPro {
+        if !purchaseStore.isPro {
             guard let available = compressionQuota.reserve(selection.videos.count) else {
                 showsPaywall = true
                 return
@@ -918,48 +916,45 @@ private struct CompressionSettingsView: View {
 private struct CompressionQuotaNotice: View {
     let onUpgrade: () -> Void
     @EnvironmentObject private var purchaseStore: PurchaseStore
-    @EnvironmentObject private var remoteConfig: RemoteConfigStore
     @EnvironmentObject private var compressionQuota: VideoCompressionQuota
 
     var body: some View {
-        if remoteConfig.config.purchase.paywallEnabled {
-            VStack(alignment: .leading, spacing: 7) {
-                if !purchaseStore.hasSyncedEntitlements {
-                    HStack(spacing: 8) {
-                        if purchaseStore.isLoading {
-                            ProgressView().controlSize(.small)
-                            Text("正在确认会员状态…")
-                        } else {
-                            Text("暂时无法确认会员状态，请重试。")
-                            Spacer(minLength: 0)
-                            Button("重试") {
-                                Task { await purchaseStore.start() }
-                            }
+        VStack(alignment: .leading, spacing: 7) {
+            if !purchaseStore.hasSyncedEntitlements {
+                HStack(spacing: 8) {
+                    if purchaseStore.isLoading {
+                        ProgressView().controlSize(.small)
+                        Text("正在确认会员状态…")
+                    } else {
+                        Text("暂时无法确认会员状态，请重试。")
+                        Spacer(minLength: 0)
+                        Button("重试") {
+                            Task { await purchaseStore.start() }
                         }
                     }
-                } else if purchaseStore.isPro {
-                    Label("无限视频压缩", systemImage: "crown.fill")
-                        .foregroundStyle(Color.tidyAccent)
-                } else {
-                    HStack(spacing: 10) {
-                        Text(L10n.format(
-                            "免费压缩剩余 %lld / %lld 条", compressionQuota.remainingCount,
-                            VideoCompressionQuota.freeLimit
-                        ))
-                        Spacer(minLength: 0)
-                        Button("解锁无限压缩", action: onUpgrade)
-                            .foregroundStyle(Color.tidyAccent)
-                    }
-                    Text("成功生成压缩版即计入额度，失败或未完成的压缩不扣额度。")
-                        .font(.caption)
-                        .foregroundStyle(Color.tidyMuted)
                 }
+            } else if purchaseStore.isPro {
+                Label("无限视频压缩", systemImage: "crown.fill")
+                    .foregroundStyle(Color.tidyAccent)
+            } else {
+                HStack(spacing: 10) {
+                    Text(L10n.format(
+                        "免费压缩剩余 %lld / %lld 条", compressionQuota.remainingCount,
+                        VideoCompressionQuota.freeLimit
+                    ))
+                    Spacer(minLength: 0)
+                    Button("解锁无限压缩", action: onUpgrade)
+                        .foregroundStyle(Color.tidyAccent)
+                }
+                Text("成功生成压缩版即计入额度，失败或未完成的压缩不扣额度。")
+                    .font(.caption)
+                    .foregroundStyle(Color.tidyMuted)
             }
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(Color.tidyInk)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 12))
         }
+        .font(.footnote.weight(.semibold))
+        .foregroundStyle(Color.tidyInk)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 12))
     }
 }

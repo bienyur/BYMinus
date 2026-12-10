@@ -120,10 +120,8 @@ enum VideoCompressionCatalog {
                 var sizes: [String: Int64] = [:]
                 for (index, video) in videos.enumerated() {
                     if Task.isCancelled { return }
-                    sizes[video.id] = autoreleasepool {
-                        AssetStorage.videoRenditionSize(of: assets.object(at: index))
-                    }
-                    if (index + 1).isMultiple(of: 128) {
+                    sizes[video.id] = await AssetStorage.videoRenditionSize(of: assets.object(at: index))
+                    if (index + 1).isMultiple(of: 32) {
                         continuation.yield(.sizes(sizes))
                         sizes.removeAll(keepingCapacity: true)
                     }

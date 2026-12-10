@@ -247,11 +247,10 @@ private extension TidyScanEngine {
         samples.reserveCapacity(total)
 
         for index in 0..<total {
+            guard !Task.isCancelled else { break }
             let asset = assets.object(at: index)
             let resources = PHAssetResource.assetResources(for: asset)
-            let byteSize = resources
-                .compactMap { ($0.value(forKey: "fileSize") as? NSNumber)?.int64Value }
-                .max() ?? 0
+            let byteSize = await AssetStorage.info(of: asset, mode: .metadataOnly).byteSize
 
             let image = await requestAnalysisImage(for: asset)
             samples.append(

@@ -1,10 +1,16 @@
+import Photos
 import SwiftUI
 
 struct AppRootView: View {
+    var onLaunchReady: () -> Void = { }
+
     @EnvironmentObject private var remoteConfig: RemoteConfigStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isShowingLaunch = true
     @State private var isInitialContentReady = false
+    @State private var hasFinishedLaunchTransition = false
     @State private var opensDailyBlindBoxFromWidget = false
+    @State private var photoLibraryAuthorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @AppStorage(OnboardingPreference.completionKey) private var hasCompletedOnboarding = false
 
     var body: some View {
@@ -17,6 +23,13 @@ struct AppRootView: View {
                 }
                 .transition(.opacity)
                 .zIndex(2)
+            } else if !hasPhotoLibraryAccess {
+                PhotoLibraryPermissionView(
+                    authorization: $photoLibraryAuthorization,
+                    canRequestAccess: !isShowingLaunch && remoteConfig.updateState == .none
+                )
+                    .transition(.opacity)
+                    .zIndex(1)
             } else if !hasCompletedOnboarding {
                 OnboardingView {
                     withAnimation(.easeInOut(duration: 0.28)) {
@@ -33,6 +46,7 @@ struct AppRootView: View {
                         }
                     },
                     onInitialContentReady: { isInitialContentReady = true },
+                    allowsMediaPlayback: hasFinishedLaunchTransition,
                     allowsDailyBlindBoxNavigation: !isShowingLaunch && remoteConfig.updateState != .forced,
                     opensDailyBlindBoxFromWidget: $opensDailyBlindBoxFromWidget
                 )
@@ -40,8 +54,8 @@ struct AppRootView: View {
             }
 
             if isShowingLaunch {
-                LaunchAnimationView(canFinish: { canRevealDestination }) {
-                    withAnimation(.easeOut(duration: 0.32)) {
+                LaunchAnimationView(canFinish: canRevealDestination) {
+                    withAnimation(.easeOut(duration: 0.28)) {
                         isShowingLaunch = false
                     }
                 }
@@ -62,11 +76,27 @@ struct AppRootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.tidyBackground.ignoresSafeArea())
+        .task(id: !isShowingLaunch && scenePhase == .active) {
+            guard !isShowingLaunch, scenePhase == .active, !hasFinishedLaunchTransition else { return }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard !Task.isCancelled, scenePhase == .active else { return }
+            hasFinishedLaunchTransition = true
+            onLaunchReady()
+        }
+        .onChange(of: scenePhase) { phase in
+            guard phase == .active else { return }
+            // 在系统设置中开启或撤销权限后，按真实权限重新决定是否放行。
+            photoLibraryAuthorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        }
         .onOpenURL { url in
             if url == DailyBlindBoxWidgetSnapshot.openURL {
                 opensDailyBlindBoxFromWidget = true
             }
         }
+    }
+
+    private var hasPhotoLibraryAccess: Bool {
+        photoLibraryAuthorization == .authorized || photoLibraryAuthorization == .limited
     }
 
     private var canRevealDestination: Bool {
@@ -77,7 +107,8 @@ struct AppRootView: View {
             // 失败页已经可以交互，必须显示出来让用户重试。
             return true
         case .loaded:
-            return !hasCompletedOnboarding || isInitialContentReady
+            // 权限页和引导页可以立即显示，不等待尚未创建的首页加载图库。
+            return !hasPhotoLibraryAccess || !hasCompletedOnboarding || isInitialContentReady
         }
     }
 }
@@ -201,201 +232,198 @@ private struct UpdatePromptView: View {
     }
 }
 
+/// 照片归拢、减号展开，再交给已经准备好的首屏；不重复播放或模拟加载进度。
+private enum LaunchStage: Int {
+    case initial, gathering, signed, ready
+
+    var hasSignature: Bool { rawValue >= Self.signed.rawValue }
+}
+
+private struct LaunchPlayback: Equatable {
+    let isActive: Bool
+    let reduceMotion: Bool
+}
+
 private struct LaunchAnimationView: View {
-    let canFinish: () -> Bool
+    let canFinish: Bool
     let onFinished: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var phase = 0
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var stage = LaunchStage.initial
+    @State private var hasPlayed = false
     @State private var didFinish = false
 
     var body: some View {
-        GeometryReader { proxy in
-            let isRegular = proxy.size.width >= 700
-
-            ZStack {
-                Color.tidyBackground.ignoresSafeArea()
-
-                Circle()
-                    .fill(Color.tidyAccent.opacity(0.10))
-                    .frame(width: isRegular ? 500 : 330, height: isRegular ? 500 : 330)
-                    .blur(radius: isRegular ? 8 : 4)
-                    .scaleEffect(phase >= 3 ? 1.08 : 0.78)
-                    .opacity(phase == 0 || phase == 4 ? 0 : 1)
-
-                VStack(spacing: 0) {
-                    Spacer(minLength: isRegular ? 64 : 40)
-
-                    LaunchAlbumMark(phase: phase)
-                        .frame(width: isRegular ? 360 : 250, height: isRegular ? 360 : 250)
-                        .scaleEffect(
-                            phase == 0
-                                ? (isRegular ? 0.92 : 0.72)
-                                : (phase == 4 ? (isRegular ? 1.34 : 1.08) : (isRegular ? 1.28 : 1))
-                        )
-                        .opacity(phase == 4 ? 0 : 1)
-                        .blur(radius: phase == 4 ? 8 : 0)
-
-                    VStack(spacing: isRegular ? 14 : 10) {
-                        Text("Minus")
-                            .font(.system(size: isRegular ? 56 : 40, weight: .bold, design: .rounded))
-                            // 拉丁字标，稍微收一点字距才不散
-                            .tracking(-0.6)
-                            .foregroundStyle(Color.tidyInk)
-                        Text("减掉多余的，留下值得的")
-                            .font(.system(size: isRegular ? 20 : 15, weight: .medium, design: .rounded))
-                            .foregroundStyle(Color.tidyMuted)
-                    }
-                    .opacity(phase >= 1 && phase < 4 ? 1 : 0)
-                    .offset(y: phase >= 1 ? 0 : 14)
-
-                    Spacer()
-
-                    Label("照片只在本机分析", systemImage: "lock.fill")
-                        .font(.system(size: isRegular ? 15 : 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color.tidyMuted)
-                        .padding(.horizontal, isRegular ? 19 : 14)
-                        .padding(.vertical, isRegular ? 12 : 9)
-                        .background(Color.tidySurface.opacity(0.92), in: Capsule())
-                        .opacity(phase >= 2 && phase < 4 ? 1 : 0)
-                        .padding(.bottom, isRegular ? 56 : 34)
-                }
-                .padding(.horizontal, isRegular ? 44 : 24)
+        LaunchScene(stage: reduceMotion ? .ready : stage, reduceMotion: reduceMotion)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L10n.text("Minus，减掉多余的，留下值得的，照片只在本机分析"))
+            .task(id: LaunchPlayback(isActive: scenePhase == .active, reduceMotion: reduceMotion)) {
+                await runAnimation()
             }
-        }
-        .animation(.spring(response: 0.58, dampingFraction: 0.78), value: phase)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(L10n.text("Minus，减掉多余的，留下值得的，照片只在本机分析"))
-        .task { await runAnimation() }
+            .onChange(of: hasPlayed && canFinish && scenePhase == .active) { isReady in
+                guard isReady, !didFinish else { return }
+                didFinish = true
+                onFinished()
+            }
     }
 
     @MainActor
     private func runAnimation() async {
-        guard !didFinish else { return }
-
-        if reduceMotion {
-            withAnimation(.easeOut(duration: 0.2)) { phase = 3 }
-            try? await Task.sleep(nanoseconds: 650_000_000)
-        } else {
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            guard !Task.isCancelled else { return }
-            phase = 1
-
-            try? await Task.sleep(nanoseconds: 480_000_000)
-            guard !Task.isCancelled else { return }
-            phase = 2
-
-            try? await Task.sleep(nanoseconds: 560_000_000)
-            guard !Task.isCancelled else { return }
-            phase = 3
-
-            try? await Task.sleep(nanoseconds: 720_000_000)
-        }
-
-        guard !Task.isCancelled else { return }
-        // 原动画播完后停在最后一帧，首屏准备好才执行原有淡出。
-        while !canFinish() {
-            try? await Task.sleep(for: .milliseconds(50))
-            guard !Task.isCancelled else { return }
-        }
-        withAnimation(.easeIn(duration: 0.26)) { phase = 4 }
-        try? await Task.sleep(nanoseconds: 260_000_000)
-        guard !Task.isCancelled else { return }
-        didFinish = true
-        onFinished()
-    }
-}
-
-private struct LaunchAlbumMark: View {
-    let phase: Int
-
-    var body: some View {
-        ZStack {
-            LaunchPhotoCard(
-                imageName: "SampleFlowers"
-            )
-            .rotationEffect(.degrees(phase >= 3 ? -5 : -14))
-            .offset(x: phase >= 3 ? -11 : -42, y: phase >= 3 ? 2 : 12)
-
-            LaunchPhotoCard(
-                imageName: "SampleLake"
-            )
-            .rotationEffect(.degrees(phase >= 3 ? 5 : 14))
-            .offset(x: phase >= 3 ? 11 : 42, y: phase >= 3 ? 2 : 12)
-
-            LaunchPhotoCard(
-                imageName: "SampleCity",
-                contentOpacity: phase >= 3 ? 0 : 1
-            )
-            .scaleEffect(phase >= 3 ? 0.94 : 1)
-            .offset(y: phase >= 3 ? -8 : 0)
-
-            DecisionBadge(symbol: "xmark", tint: Color.tidyDanger)
-                .offset(x: -88, y: 64)
-                .scaleEffect(phase == 2 ? 1 : 0.62)
-                .opacity(phase == 2 ? 1 : 0)
-
-            DecisionBadge(symbol: "checkmark", tint: Color.tidyKeep)
-                .offset(x: 88, y: 64)
-                .scaleEffect(phase == 2 ? 1 : 0.62)
-                .opacity(phase == 2 ? 1 : 0)
-
-            Image(systemName: "rectangle.stack.fill")
-                .font(.system(size: 38, weight: .bold))
-                // 落在柠檬色卡面上，用深色
-                .foregroundStyle(Color.tidyOnAccent)
-                .opacity(phase >= 3 ? 1 : 0)
-                .scaleEffect(phase >= 3 ? 1 : 0.55)
-                .offset(y: -8)
-        }
-        .opacity(phase == 0 ? 0 : 1)
-        .offset(y: phase == 0 ? 36 : 0)
-    }
-}
-
-private struct LaunchPhotoCard: View {
-    let imageName: String
-    var contentOpacity: Double = 1
-
-    var body: some View {
-        ZStack {
-            Color.tidyAccent
-
-            Image(imageName)
-                .resizable()
-                .scaledToFill()
-                .opacity(contentOpacity)
-
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.22)],
-                startPoint: .center,
-                endPoint: .bottom
-            )
-            .opacity(contentOpacity)
-        }
-            .frame(width: 124, height: 164)
-            .clipShape(RoundedRectangle(cornerRadius: 27, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 27, style: .continuous)
-                    .stroke(.white.opacity(0.30), lineWidth: 1)
+        guard scenePhase == .active, !hasPlayed else { return }
+        do {
+            if reduceMotion {
+                stage = .ready
+                try await Task.sleep(for: .milliseconds(180))
+            } else {
+                if stage == .initial {
+                    withAnimation(.spring(response: 0.62, dampingFraction: 0.84)) { stage = .gathering }
+                    try await Task.sleep(for: .milliseconds(320))
+                }
+                if !stage.hasSignature {
+                    withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.48)) { stage = .signed }
+                    try await Task.sleep(for: .milliseconds(660))
+                }
+                if stage != .ready {
+                    withAnimation(.easeOut(duration: 0.2)) { stage = .ready }
+                    try await Task.sleep(for: .milliseconds(200))
+                }
             }
-            .shadow(color: Color.black.opacity(0.14), radius: 18, y: 10)
+            try Task.checkCancellation()
+            // 准备完成后由 onChange 放行；慢网时安静停留，无需轮询或循环播放。
+            hasPlayed = true
+        } catch {
+            // 视图消失时停止整段动画，不触发后续跳转。
+            return
+        }
     }
 }
 
-private struct DecisionBadge: View {
-    let symbol: String
-    let tint: Color
+private struct LaunchScene: View {
+    let stage: LaunchStage
+    let reduceMotion: Bool
 
     var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 19, weight: .bold))
-            .foregroundStyle(tint)
-            .frame(width: 48, height: 48)
-            .background(Color.tidySurface, in: Circle())
-            .overlay(Circle().stroke(tint.opacity(0.25), lineWidth: 2))
-            .shadow(color: tint.opacity(0.20), radius: 12, y: 6)
+        GeometryReader { proxy in
+            let isRegular = proxy.size.width >= 700
+            let isCompact = proxy.size.height < 600
+            let markSize: CGFloat = isRegular ? 320 : (isCompact ? 214 : 264)
+
+            ZStack {
+                Color.tidyBackground.ignoresSafeArea()
+
+                VStack(spacing: 0) {
+                    LaunchBrandMark(stage: stage, reduceMotion: reduceMotion)
+                        .frame(width: markSize, height: markSize)
+                        .padding(.bottom, isCompact ? 0 : 8)
+
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(verbatim: "Minus")
+                            .font(.system(size: isRegular ? 54 : 42, weight: .semibold, design: .rounded))
+                            .tracking(-1.6)
+                            .foregroundStyle(Color.tidyInk)
+                        Circle()
+                            .fill(Color.tidyAccent)
+                            .frame(width: isRegular ? 9 : 7, height: isRegular ? 9 : 7)
+                    }
+                    .opacity(stage.hasSignature ? 1 : 0)
+                    .offset(y: reduceMotion || stage.hasSignature ? 0 : 8)
+
+                    Text("减掉多余的，留下值得的")
+                        .font(.system(size: isRegular ? 17 : 14, weight: .medium))
+                        .foregroundStyle(Color.tidyMuted)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 12)
+                        .opacity(stage.hasSignature ? 1 : 0)
+                        .offset(y: reduceMotion || stage.hasSignature ? 0 : 8)
+                }
+                .padding(.horizontal, 30)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .offset(y: isCompact ? -14 : -28)
+            }
+            .overlay(alignment: .bottom) {
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10, weight: .medium))
+                    Text("照片只在本机分析")
+                        .font(.system(size: isRegular ? 13 : 11, weight: .medium))
+                        .multilineTextAlignment(.center)
+                }
+                .foregroundStyle(Color.tidyMuted.opacity(0.8))
+                .padding(.horizontal, 24)
+                .padding(.bottom, isCompact ? 16 : 28)
+                .opacity(stage.hasSignature ? 1 : 0)
+            }
+        }
     }
 }
 
-// 色板统一收在 ContentView 的 Color 扩展里，这里不再单独定义一套
+/// 用原生形状重现图标的两张相片与减号，不读取图库或解码示例照片。
+private struct LaunchBrandMark: View {
+    let stage: LaunchStage
+    let reduceMotion: Bool
+
+    var body: some View {
+        GeometryReader { proxy in
+            let unit = min(proxy.size.width, proxy.size.height) / 240
+            let gathered = stage.hasSignature
+
+            ZStack {
+                RadialGradient(
+                    colors: [Color.tidyAccent.opacity(0.09), .clear],
+                    center: .center,
+                    startRadius: 12 * unit,
+                    endRadius: 116 * unit
+                )
+                .opacity(gathered ? 1 : 0)
+
+                LaunchPhotoOutline(isFront: false)
+                    .frame(width: 101 * unit, height: 137 * unit)
+                    .rotationEffect(.degrees(gathered || reduceMotion ? -10 : -24))
+                    .offset(
+                        x: (gathered || reduceMotion ? -17 : -40) * unit,
+                        y: (gathered || reduceMotion ? -3 : 10) * unit
+                    )
+
+                LaunchPhotoOutline(isFront: true)
+                    .frame(width: 101 * unit, height: 137 * unit)
+                    .rotationEffect(.degrees(gathered || reduceMotion ? 5 : 19))
+                    .offset(
+                        x: (gathered || reduceMotion ? 17 : 36) * unit,
+                        y: (gathered || reduceMotion ? 3 : -9) * unit
+                    )
+
+                Capsule()
+                    .fill(Color.tidyAccent)
+                    .frame(width: 168 * unit, height: 36 * unit)
+                    .shadow(color: Color.tidyAccent.opacity(0.12), radius: 16 * unit)
+                    .scaleEffect(x: gathered ? 1 : 0.05, y: 1)
+                    .opacity(gathered ? 1 : 0)
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .opacity(stage == .initial ? 0 : 1)
+            .scaleEffect(reduceMotion || stage != .initial ? 1 : 0.94)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct LaunchPhotoOutline: View {
+    let isFront: Bool
+
+    var body: some View {
+        GeometryReader { proxy in
+            let radius = proxy.size.width * 0.19
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(isFront ? Color.tidyElevated : Color.tidySurface)
+                .overlay {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(
+                            Color.tidyMuted.opacity(isFront ? 0.48 : 0.26),
+                            lineWidth: proxy.size.width * 0.046
+                        )
+                }
+        }
+    }
+}

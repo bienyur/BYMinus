@@ -1,31 +1,6 @@
 import Foundation
 import Combine
 
-private enum NetworkAvailability {
-    /// 用不读取配置正文的 HEAD 请求触发首次联网授权并确认真实连通性。
-    /// 授权弹窗可能让第一次请求提前失败，因此在内部短暂重试，不进入业务初始化。
-    static func confirmAccess(to url: URL) async -> Bool {
-        for attempt in 0..<3 {
-            var request = URLRequest(url: url)
-            request.httpMethod = "HEAD"
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            request.timeoutInterval = 12
-
-            if let (_, response) = try? await URLSession.shared.data(for: request),
-               response is HTTPURLResponse {
-                return true
-            }
-
-            guard attempt < 2, !Task.isCancelled else { break }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            if Task.isCancelled {
-                break
-            }
-        }
-        return false
-    }
-}
-
 /// 远程配置里的多语言文案。兼容旧版单字符串，也支持按语言代码下发字典。
 struct LocalizedRemoteText: Equatable, Decodable {
     static let empty = LocalizedRemoteText(sharedText: "", translations: [:])
@@ -75,7 +50,7 @@ struct LocalizedRemoteText: Equatable, Decodable {
     }
 }
 
-/// 远程配置：托管在服务器上，用来在不发版的情况下控制升级提示和支付相关开关。
+/// 远程配置仅提供版本更新信息；功能、免费额度和购买入口由客户端及购买权益决定。
 struct AppRemoteConfig: Equatable {
     struct Update: Equatable {
         /// 商店上的最新版本，高于本机版本时提示更新。
@@ -87,31 +62,21 @@ struct AppRemoteConfig: Equatable {
         var releaseNotes: String { localizedReleaseNotes.text }
     }
 
-    struct Purchase: Equatable {
-        /// 总开关：关闭后隐藏所有付费入口，同时不再做免费额度限制。
-        let paywallEnabled: Bool
-        /// 恢复购买按钮开关。
-        let restoreEnabled: Bool
-    }
-
     let update: Update
-    let purchase: Purchase
 
-    /// 字段缺失时的兜底。这里必须保持支付可用，否则一处后台笔误就会让所有人都买不了。
+    /// 缺少版本信息时不提示更新。
     static let fallback = AppRemoteConfig(
         update: Update(
             latestVersion: "",
             forceUpdate: false,
             localizedReleaseNotes: .empty
-        ),
-        purchase: Purchase(paywallEnabled: true, restoreEnabled: true)
+        )
     )
 }
 
 extension AppRemoteConfig: Decodable {
     private enum RootKey: String, CodingKey {
         case update
-        case purchase
     }
 
     private enum UpdateKey: String, CodingKey {
@@ -119,11 +84,6 @@ extension AppRemoteConfig: Decodable {
         case forceUpdate = "force_update"
         case releaseNotes = "release_notes"
         case releaseNotesI18n = "release_notes_i18n"
-    }
-
-    private enum PurchaseKey: String, CodingKey {
-        case paywallEnabled = "paywall_enabled"
-        case restoreEnabled = "restore_enabled"
     }
 
     /// 逐字段容错：任何一个键缺失都退回 fallback 的对应值，不让整份配置作废。
@@ -153,17 +113,6 @@ extension AppRemoteConfig: Decodable {
         } else {
             update = fallback.update
         }
-
-        if let purchaseBox = try? root.nestedContainer(keyedBy: PurchaseKey.self, forKey: .purchase) {
-            purchase = Purchase(
-                paywallEnabled: try purchaseBox.decodeIfPresent(Bool.self, forKey: .paywallEnabled)
-                    ?? fallback.purchase.paywallEnabled,
-                restoreEnabled: try purchaseBox.decodeIfPresent(Bool.self, forKey: .restoreEnabled)
-                    ?? fallback.purchase.restoreEnabled
-            )
-        } else {
-            purchase = fallback.purchase
-        }
     }
 }
 
@@ -188,7 +137,7 @@ enum AppVersion {
     }
 }
 
-/// 配置加载状态。拿不到配置就不放行，用户只能停在重试页。
+/// 配置成功后放行；等待网络授权和自动重试期间保持加载状态。
 enum RemoteConfigLoadState: Equatable {
     case loading
     case loaded
@@ -206,39 +155,105 @@ final class RemoteConfigStore: ObservableObject {
     private static let configURL = URL(string: "https://text2image.site/app-config-minus.json")!
     private let skippedVersionKey = "tidyAlbum.skippedUpdateVersion"
     private let defaults = UserDefaults.standard
+    private let session: URLSession
+    private let retryDelay: Duration
+    private var isRefreshing = false
+
+    init(session: URLSession? = nil, retryDelay: Duration = .milliseconds(500)) {
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            // 首次联网授权尚未放行时等待连接恢复，不把弹窗期间的无网络当成失败。
+            configuration.waitsForConnectivity = true
+            configuration.timeoutIntervalForRequest = 15
+            configuration.timeoutIntervalForResource = 60
+            self.session = URLSession(configuration: configuration)
+        }
+        self.retryDelay = retryDelay
+    }
+
+    /// 系统网络授权结束或从设置返回后，未加载成功的配置自动继续，已加载的不重复请求。
+    func refreshIfNeeded() async {
+        guard !loadState.isLoaded else { return }
+        await refresh()
+    }
 
     func refresh() async {
+        // 启动、授权返回和手动重试可能同时到达，只保留一份配置请求。
+        guard !isRefreshing, !Task.isCancelled else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
         loadState = .loading
-
-        guard await NetworkAvailability.confirmAccess(to: Self.configURL) else {
-            loadState = .failed(L10n.text("未检测到可用网络，请检查系统网络权限后重试。"))
-            return
-        }
 
         var request = URLRequest(url: Self.configURL)
         // 配置要尽量新，绕开本地 HTTP 缓存。
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 10
+        request.timeoutInterval = 15
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse else {
-            loadState = .failed(L10n.text("网络连接失败，请检查网络后重试。"))
-            return
+        for attempt in 0..<3 {
+            do {
+                let (data, response) = try await session.data(for: request)
+                try Task.checkCancellation()
+                guard let http = response as? HTTPURLResponse else {
+                    throw ConfigLoadError.invalidResponse
+                }
+                guard http.statusCode == 200 else {
+                    throw ConfigLoadError.httpStatus(http.statusCode)
+                }
+                let decoded = try JSONDecoder().decode(AppRemoteConfig.self, from: data)
+                config = decoded
+                updateState = Self.resolveUpdateState(for: decoded, skippedVersion: defaults.string(forKey: skippedVersionKey))
+                loadState = .loaded
+                return
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError),
+                      (error as? URLError)?.code != .cancelled else { return }
+                if attempt < 2, Self.shouldRetry(error) {
+                    do {
+                        try await Task.sleep(for: retryDelay)
+                    } catch {
+                        return
+                    }
+                    continue
+                }
+                loadState = .failed(Self.failureMessage(for: error))
+                return
+            }
         }
+    }
 
-        guard http.statusCode == 200 else {
-            loadState = .failed(L10n.format("服务暂时不可用（%lld），请稍后重试。", http.statusCode))
-            return
+    private enum ConfigLoadError: Error {
+        case invalidResponse
+        case httpStatus(Int)
+    }
+
+    private static func shouldRetry(_ error: Error) -> Bool {
+        if case ConfigLoadError.httpStatus(let status) = error {
+            return status == 408 || (500...599).contains(status)
         }
-
-        guard let decoded = try? JSONDecoder().decode(AppRemoteConfig.self, from: data) else {
-            loadState = .failed(L10n.text("配置数据异常，请稍后重试。"))
-            return
+        guard let error = error as? URLError else { return false }
+        switch error.code {
+        case .notConnectedToInternet, .networkConnectionLost, .timedOut,
+             .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .dataNotAllowed:
+            return true
+        default:
+            return false
         }
+    }
 
-        config = decoded
-        updateState = Self.resolveUpdateState(for: decoded, skippedVersion: defaults.string(forKey: skippedVersionKey))
-        loadState = .loaded
+    private static func failureMessage(for error: Error) -> String {
+        if error is DecodingError {
+            return L10n.text("配置数据异常，请稍后重试。")
+        }
+        if case ConfigLoadError.httpStatus(let status) = error {
+            return L10n.format("服务暂时不可用（%lld），请稍后重试。", status)
+        }
+        if let error = error as? URLError,
+           error.code == .notConnectedToInternet || error.code == .dataNotAllowed {
+            return L10n.text("未检测到可用网络，请检查系统网络权限后重试。")
+        }
+        return L10n.text("网络连接失败，请检查网络后重试。")
     }
 
     /// 用户选择「稍后再说」后，这个版本不再打扰；出新版本时会重新提示。

@@ -10,7 +10,6 @@ import SwiftUI
 /// 最后是勋章，突出「下一枚还差多少」，给继续整理一个近在眼前的目标。
 struct InsightsView: View {
     @EnvironmentObject private var purchaseStore: PurchaseStore
-    @EnvironmentObject private var remoteConfig: RemoteConfigStore
     @Binding var showSettings: Bool
     let progressTotalCount: Int
     let reviewedCount: Int
@@ -91,7 +90,7 @@ struct InsightsView: View {
 
     @ViewBuilder
     private var membershipEntry: some View {
-        if remoteConfig.config.purchase.paywallEnabled && !purchaseStore.isPro {
+        if purchaseStore.shouldOfferUpgrade {
             Button(action: onOpenPaywall) {
                 HStack(spacing: 14) {
                     Image(systemName: "crown.fill")

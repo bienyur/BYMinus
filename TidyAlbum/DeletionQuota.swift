@@ -1,11 +1,80 @@
 import Foundation
 
+/// 新用户使用固定免费上限；已发放的历史额度仅在本地迁移一次。
+struct FreeQuotaLimits: Equatable {
+    let count: Int
+    let bytes: Int64
+
+    static let standard = Self(count: 20, bytes: 100 * 1_024 * 1_024)
+    private static let preserved = Self(count: 70, bytes: 300 * 1_024 * 1_024)
+    private static let preservedKey = "tidyAlbum.quota.preservedAllowance"
+    private static let legacyKey = "tidyAlbum.quota.reviewRewardClaimed"
+
+    static func restored(defaults: UserDefaults = .standard) -> Self {
+        // 只保留升级前已经发放的额度，迁移后删除旧标记；当前版本没有发放入口。
+        if defaults.bool(forKey: legacyKey) {
+            defaults.set(true, forKey: preservedKey)
+            defaults.removeObject(forKey: legacyKey)
+        }
+        return defaults.bool(forKey: preservedKey) ? preserved : standard
+    }
+
+#if DEBUG
+    static func reset(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: legacyKey)
+        defaults.removeObject(forKey: preservedKey)
+    }
+#endif
+}
+
+/// 提示中的已用额度来自成功删除账本，待确认项目只单独展示。
+struct DeletionQuotaUsage: Equatable {
+    struct Pending: Equatable {
+        let count: Int
+        /// 体积尚未全部读取时为 nil，不能把未知大小显示成 0。
+        let bytes: Int64?
+
+        static let empty = Pending(count: 0, bytes: 0)
+    }
+
+    let countLimit: Int
+    let bytesLimit: Int64
+    let usedCount: Int
+    let usedBytes: Int64
+    var pending: Pending = .empty
+
+    var hasReachedCountLimit: Bool { usedCount >= countLimit }
+    var hasReachedBytesLimit: Bool { usedBytes >= bytesLimit }
+    var isExhausted: Bool { hasReachedCountLimit || hasReachedBytesLimit }
+}
+
 /// 张数和体积必须同时落在剩余额度内。无法确定大小的项目暂留在待删除。
 struct OrganizeFreeQuota: Equatable {
     let remainingCount: Int
     let remainingBytes: Int64
-    /// 区分奖励扩容和撤回返还，避免撤回时误提示「奖励到账」。
-    var countLimit: Int? = nil
+
+    enum DeletionNotice: Equatable {
+        case limitReached(exceeded: Bool)
+        case remainingCount(Int)
+    }
+
+    /// 只扣除已成功确认删除的项目；保留和未确认的待删除都不写入消耗账本。
+    static func remaining(countLimit: Int, bytesLimit: Int64, deletedCount: Int, deletedBytes: Int64) -> Self {
+        Self(
+            remainingCount: max(countLimit - max(deletedCount, 0), 0),
+            remainingBytes: max(bytesLimit - max(deletedBytes, 0), 0)
+        )
+    }
+
+    /// 本轮待删除只用于提前提示。没有待删除项目时，额度耗尽也不影响保留操作。
+    func noticeForStagedDeletion(count: Int, bytes: Int64, justMarkedDeletion: Bool) -> DeletionNotice? {
+        guard count > 0 else { return nil }
+        if count >= remainingCount || bytes >= remainingBytes {
+            return .limitReached(exceeded: count > remainingCount || bytes > remainingBytes)
+        }
+        let left = remainingCount - count
+        return justMarkedDeletion && left <= 3 ? .remainingCount(left) : nil
+    }
 
     func allowedItems<Item>(from items: [Item], byteSize: (Item) -> Int64) -> [Item] {
         var countLeft = max(remainingCount, 0)
@@ -20,61 +89,5 @@ struct OrganizeFreeQuota: Equatable {
             bytesLeft -= bytes
         }
         return allowed
-    }
-}
-
-/// 保留项目按资产去重计费；撤回或改判删除时返还，确认删除后由删除账本接续。
-struct KeptQuotaUsage: Equatable {
-    private static let storageKey = "tidyAlbum.quota.keptBytesByIdentifier"
-    private(set) var bytesByIdentifier: [String: Int64] = [:]
-
-    init() {}
-
-    init(defaults: UserDefaults, previouslyKeptIdentifiers: Set<String>, exemptIdentifiers: Set<String>) {
-        if let saved = defaults.dictionary(forKey: Self.storageKey) {
-            bytesByIdentifier = saved.compactMapValues { ($0 as? NSNumber)?.int64Value }
-                .mapValues { max($0, 0) }
-        } else {
-            // 旧版本没有保留账本，先补张数，再异步读取体积；已知盲盒项目继续免计费。
-            bytesByIdentifier = Dictionary(uniqueKeysWithValues:
-                previouslyKeptIdentifiers.subtracting(exemptIdentifiers).map { ($0, 0) })
-        }
-    }
-
-    var count: Int { bytesByIdentifier.count }
-    var totalBytes: Int64 { bytesByIdentifier.values.reduce(0, +) }
-    var unresolvedIdentifiers: [String] {
-        bytesByIdentifier.compactMap { $0.value == 0 ? $0.key : nil }
-    }
-
-    mutating func record(identifier: String, byteSize: Int64) {
-        bytesByIdentifier[identifier] = max(byteSize, bytesByIdentifier[identifier] ?? 0, 0)
-    }
-
-    mutating func remove(identifier: String) {
-        bytesByIdentifier.removeValue(forKey: identifier)
-    }
-
-    mutating func resolve(identifier: String, byteSize: Int64) {
-        // 异步结果不能把已撤回、已改判或重置掉的项目重新扣进账本。
-        guard bytesByIdentifier[identifier] == 0, byteSize > 0 else { return }
-        bytesByIdentifier[identifier] = byteSize
-    }
-
-    mutating func replaceIdentifier(_ originalID: String, with currentID: String) {
-        guard let bytes = bytesByIdentifier.removeValue(forKey: originalID) else { return }
-        record(identifier: currentID, byteSize: bytes)
-    }
-
-    func remainingQuota(countLimit: Int, bytesLimit: Int64, deletedCount: Int, deletedBytes: Int64) -> OrganizeFreeQuota {
-        OrganizeFreeQuota(
-            remainingCount: max(countLimit - deletedCount - count, 0),
-            remainingBytes: max(bytesLimit - deletedBytes - totalBytes, 0),
-            countLimit: countLimit
-        )
-    }
-
-    func persist(to defaults: UserDefaults) {
-        defaults.set(bytesByIdentifier, forKey: Self.storageKey)
     }
 }

@@ -43,7 +43,7 @@ struct OrganizeView: View {
     let progressTotalCount: Int
     let reviewedCount: Int
     let albums: [PhotoAlbum]
-    /// 返回落账后的最新额度，让最后一张也能立即触发额度提示。
+    /// 返回当前删除额度，让本轮待删除项目及时触发额度提示。
     let onDecision: (PhotoItem, SwipeDecision) -> OrganizeFreeQuota?
     let onUndoDecision: (PhotoItem) -> Void
     /// 队列即将用完时在当前页内续批，返回新队列的照片数。
@@ -55,12 +55,13 @@ struct OrganizeView: View {
     /// 只确认删除这一轮标记的项目，历史待删除项目不在这个范围里。
     let onDeleteSession: ([PhotoItem], @escaping (OrganizeDeletionResult) -> Void) -> Void
     let onClose: () -> Void
-    /// 免费用户剩余的整理额度（已扣除保留和确认删除）；会员、照片盲盒时为 nil。
+    /// 免费用户剩余的删除额度（只扣除确认删除）；会员、照片盲盒时为 nil。
     var freeQuota: OrganizeFreeQuota? = nil
     var finishOrganizingRequest = 0
-    /// 保留和标记删除合计用满免费额度时调用，参数表示是否已经超出。
-    /// 返回 true 表示上层弹出了奖励或升级提示；返回 false 或没传时，整理页自己弹一条轻提示。
+    /// 本轮标记删除的项目用满剩余免费额度时调用，参数表示是否已经超出。
+    /// 返回 true 表示上层弹出了升级提示；返回 false 或没传时，整理页自己弹一条轻提示。
     var onReachFreeQuota: ((_ exceeded: Bool) -> Bool)? = nil
+    var onPendingDeletionUsageChange: ((DeletionQuotaUsage.Pending) -> Void)? = nil
 
     @State private var dragOffset: CGSize = .zero
     @State private var isAnimatingOut = false
@@ -80,7 +81,7 @@ struct OrganizeView: View {
     @State private var deletionReviewFinishedQueue: Bool?
     @State private var isDeletingSession = false
     @State private var summary: OrganizeSessionSummary?
-    /// 这一轮已经提醒过「额度用满」，避免之后每滑一张都弹；额度变多（领到评分奖励）后重新计
+    /// 这一轮已经提醒过「额度用满」，避免之后每滑一张都弹。
     @State private var hasNotifiedFreeQuota = false
     /// 第一次进整理页先讲一遍手势，看过之后不再打扰；设置里可以重看
     @AppStorage(OrganizeGuidePreference.seenKey) private var hasSeenGuide = false
@@ -212,20 +213,17 @@ struct OrganizeView: View {
         }
         .onChange(of: sessionDeleteBytes) { [previous = sessionDeleteBytes] values in
             // 体积是后台补齐的，补齐后可能刚好碰到字节上限
-            checkFreeQuota(freeQuota, justReviewed: values.count > previous.count)
+            checkFreeQuota(freeQuota, justMarkedDeletion: values.count > previous.count)
             guard var updated = summary else { return }
-            updated.pendingBytes = updated.pendingPhotoIDs.reduce(0) { $0 + max(values[$1] ?? 0, 0) }
+            let sizes = updated.pendingPhotoIDs.map { values[$0] ?? 0 }
+            updated.pendingBytes = sizes.allSatisfy { $0 > 0 } ? sizes.reduce(0, +) : nil
             summary = updated
         }
         .onChange(of: freeQuota) { [previous = freeQuota] quota in
             guard let quota, let previous else { return }
-            if (quota.countLimit ?? 0) > (previous.countLimit ?? 0) {
-                guard hasNotifiedFreeQuota else { return }
-                hasNotifiedFreeQuota = false
-                hint = ToastMessage(L10n.text("额度已到账，可以接着整理了"))
-            } else if quota.remainingCount < previous.remainingCount || quota.remainingBytes < previous.remainingBytes {
-                // 保留已经写入全局账本；这里只叠加本轮尚未确认删除的项目，不能重复扣保留。
-                checkFreeQuota(quota, justReviewed: true)
+            if quota.remainingCount < previous.remainingCount || quota.remainingBytes < previous.remainingBytes {
+                // 全局账本只包含成功确认删除；本轮待删除只用于提前提示。
+                checkFreeQuota(quota, justMarkedDeletion: false)
             }
         }
         .onChange(of: finishOrganizingRequest) { _ in
@@ -257,27 +255,30 @@ struct OrganizeView: View {
         )
     }
 
-    /// 保留或标记删除都会检查额度；保留体积异步补齐后也会重新检查。
-    private func checkFreeQuota(_ freeQuota: OrganizeFreeQuota?, justReviewed: Bool) {
+    /// 仅标记删除及其体积回填时提示额度，保留操作不检查、不弹额度提示。
+    private func checkFreeQuota(_ freeQuota: OrganizeFreeQuota?, justMarkedDeletion: Bool) {
         guard let freeQuota, summary == nil, deletionReviewFinishedQueue == nil else { return }
-        let stagedCount = sessionDeletedPhotos.count
-        let stagedBytes = sessionDeleteBytes.values.reduce(0, +)
-        let reachedCount = stagedCount >= freeQuota.remainingCount
-        let reachedBytes = stagedBytes >= freeQuota.remainingBytes
+        let sizes = sessionDeletedPhotos.map { sessionDeleteBytes[$0.id] ?? $0.byteSize }
+        onPendingDeletionUsageChange?(DeletionQuotaUsage.Pending(
+            count: sessionDeletedPhotos.count,
+            bytes: sizes.allSatisfy { $0 > 0 } ? sizes.reduce(0, +) : nil
+        ))
+        guard let notice = freeQuota.noticeForStagedDeletion(
+                count: sessionDeletedPhotos.count,
+                bytes: sessionDeleteBytes.values.reduce(0, +),
+                justMarkedDeletion: justMarkedDeletion
+              ) else { return }
 
-        if reachedCount || reachedBytes {
+        switch notice {
+        case let .limitReached(exceeded):
             guard !hasNotifiedFreeQuota else { return }
             hasNotifiedFreeQuota = true
-            let exceeded = stagedCount > freeQuota.remainingCount || stagedBytes > freeQuota.remainingBytes
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
             if onReachFreeQuota?(exceeded) != true {
                 hint = ToastMessage(L10n.text("免费额度已用满，再标记的会先留在待删除"))
             }
-        } else if justReviewed {
-            let left = freeQuota.remainingCount - stagedCount
-            if left <= 3 {
-                hint = ToastMessage(L10n.format("免费额度还剩 %lld 张", left))
-            }
+        case let .remainingCount(left):
+            hint = ToastMessage(L10n.format("免费额度还剩 %lld 张", left))
         }
     }
 
@@ -329,7 +330,9 @@ struct OrganizeView: View {
             if let removedPhoto {
                 let updatedQuota = onDecision(removedPhoto, decision)
                 feedback.impactOccurred(intensity: decision == .delete ? 0.9 : 0.7)
-                checkFreeQuota(updatedQuota, justReviewed: true)
+                if decision == .delete {
+                    checkFreeQuota(updatedQuota, justMarkedDeletion: true)
+                }
 
                 // 不等当前批次见底才加载；用户继续滑动时后台已经把下一批接上。
                 Task { await loadMoreIfNeeded() }
@@ -429,14 +432,16 @@ struct OrganizeView: View {
         let deletedIDs = Set(deletedPhotos.map(\.id))
         let remainingPhotos = sessionDeletedPhotos.filter { !deletedIDs.contains($0.id) }
 
+        let pendingSizes = remainingPhotos.map { sessionDeleteBytes[$0.id] ?? $0.byteSize }
+        let deletedSizes = deletedPhotos.map(\.byteSize)
         let value = OrganizeSessionSummary(
             reviewedCount: reviewed,
             keptCount: sessionKeptCount,
             pendingCount: remainingPhotos.count,
             pendingPhotoIDs: Set(remainingPhotos.map(\.id)),
-            pendingBytes: remainingPhotos.reduce(0) { $0 + (sessionDeleteBytes[$1.id] ?? $1.byteSize) },
+            pendingBytes: pendingSizes.allSatisfy { $0 > 0 } ? pendingSizes.reduce(0, +) : nil,
             deletedCount: deletedPhotos.count,
-            deletedBytes: deletedPhotos.reduce(0) { $0 + max($1.byteSize, 0) },
+            deletedBytes: deletedSizes.allSatisfy { $0 > 0 } ? deletedSizes.reduce(0, +) : nil,
             elapsedSeconds: max(Date().timeIntervalSince(sessionStartedAt), 1),
             finishedQueue: finishedQueue,
             completionTitle: finishedQueue ? source.completionTitle : nil
@@ -480,7 +485,7 @@ struct OrganizeView: View {
             case .failed:
                 hint = ToastMessage("删除失败，请检查照片权限")
             case .quotaExceeded:
-                // 额度相关提示由上层展示；取消或领取奖励后留在确认页。
+                // 额度相关提示由上层展示，取消后留在确认页。
                 break
             }
         }
@@ -511,29 +516,6 @@ struct OrganizeView: View {
             let success = await onCreateAlbum(name, photo)
             hint = ToastMessage(success ? L10n.format("已新建「%@」并加入这张", name) : L10n.text("新建相簿失败"))
         }
-    }
-}
-
-private struct OrganizeSessionSummary: Equatable {
-    let reviewedCount: Int
-    let keptCount: Int
-    let pendingCount: Int
-    let pendingPhotoIDs: Set<String>
-    var pendingBytes: Int64
-    let deletedCount: Int
-    let deletedBytes: Int64
-    let elapsedSeconds: TimeInterval
-    let finishedQueue: Bool
-    let completionTitle: String?
-
-    var elapsedText: String {
-        let seconds = max(Int(elapsedSeconds.rounded()), 1)
-        if seconds < 60 { return L10n.format("%lld 秒", seconds) }
-        let minutes = seconds / 60
-        let remainder = seconds % 60
-        return remainder == 0
-            ? L10n.format("%lld 分钟", minutes)
-            : L10n.format("%lld 分 %lld 秒", minutes, remainder)
     }
 }
 
@@ -640,228 +622,6 @@ private struct OrganizeDeletionReviewView: View {
     }
 }
 
-/// 退出整理页前的会话总结。动画只播放一次，结束后保持静止，避免页面常驻时持续耗电。
-private struct OrganizeSummaryView: View {
-    let summary: OrganizeSessionSummary
-    let canContinue: Bool
-    let onContinue: () -> Void
-    let onDone: () -> Void
-
-    @State private var revealRing = false
-    @State private var revealContent = false
-    @State private var burstParticles = false
-    @State private var displayedReviewedCount = 0
-
-    private let confettiColors: [Color] = [.tidyAccent, .tidyKeep, .tidyDanger, .tidyCyan, .tidyAmber]
-
-    var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color.tidyBackground, Color.tidyAccent.opacity(0.10), Color.tidyBackground],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-
-            GeometryReader { proxy in
-                ZStack {
-                    ForEach(0..<20, id: \.self) { index in
-                        let angle = Double(index) / 20 * Double.pi * 2
-                        let distance = min(proxy.size.width, proxy.size.height) * (0.28 + Double(index % 4) * 0.025)
-                        Capsule()
-                            .fill(confettiColors[index % confettiColors.count])
-                            .frame(width: index.isMultiple(of: 3) ? 7 : 5, height: index.isMultiple(of: 3) ? 18 : 12)
-                            .rotationEffect(.degrees(burstParticles ? Double(index * 57) : 0))
-                            .offset(
-                                x: burstParticles ? cos(angle) * distance : 0,
-                                y: burstParticles ? sin(angle) * distance : 0
-                            )
-                            .opacity(burstParticles ? 0 : 0.9)
-                    }
-                }
-                .position(x: proxy.size.width / 2, y: min(proxy.size.height * 0.27, 260))
-                .allowsHitTesting(false)
-            }
-
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 22) {
-                    Spacer(minLength: 30)
-
-                    ZStack {
-                        Circle()
-                            .stroke(Color.tidyAccent.opacity(0.15), lineWidth: 12)
-                        Circle()
-                            .trim(from: 0, to: revealRing ? 1 : 0.02)
-                            .stroke(
-                                AngularGradient(colors: [.tidyAccent, .tidyKeep, .tidyAccent], center: .center),
-                                style: StrokeStyle(lineWidth: 12, lineCap: .round)
-                            )
-                            .rotationEffect(.degrees(-90))
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 48, weight: .black))
-                            .foregroundStyle(Color.tidyKeep)
-                            .scaleEffect(revealRing ? 1 : 0.2)
-                            .opacity(revealRing ? 1 : 0)
-                    }
-                    .frame(width: 126, height: 126)
-
-                    VStack(spacing: 8) {
-                        Text(summary.reviewedCount == 0
-                             ? L10n.text("暂未整理项目")
-                             : (summary.completionTitle ?? L10n.text("本次整理完成")))
-                            .font(.system(size: 30, weight: .black, design: .rounded))
-                            .foregroundStyle(Color.tidyInk)
-                        Text(L10n.format("用时 %@ · 每一次选择都已保存", summary.elapsedText))
-                            .font(.system(size: 15, weight: .medium, design: .rounded))
-                            .foregroundStyle(Color.tidyMuted)
-                    }
-                    .opacity(revealContent ? 1 : 0)
-                    .offset(y: revealContent ? 0 : 12)
-
-                    VStack(spacing: 16) {
-                        VStack(spacing: 4) {
-                            Text(displayedReviewedCount.formatted())
-                                .font(.system(size: 58, weight: .black, design: .rounded))
-                                .foregroundStyle(Color.tidyAccent)
-                                .contentTransition(.numericText())
-                            Text("本次整理项目")
-                                .font(.system(size: 16, weight: .bold, design: .rounded))
-                                .foregroundStyle(Color.tidyMuted)
-                        }
-
-                        HStack(spacing: 12) {
-                            summaryMetric(
-                                symbol: "checkmark.circle.fill",
-                                value: summary.keptCount.formatted(),
-                                label: "已保留",
-                                tint: .tidyKeep
-                            )
-                            if summary.deletedCount > 0 {
-                                summaryMetric(
-                                    symbol: "trash.circle.fill",
-                                    value: summary.deletedCount.formatted(),
-                                    label: "已删除",
-                                    tint: .tidyDanger
-                                )
-                            }
-                            if summary.pendingCount > 0 || summary.deletedCount == 0 {
-                                summaryMetric(
-                                    symbol: "tray.full.fill",
-                                    value: summary.pendingCount.formatted(),
-                                    label: "待删除",
-                                    tint: .tidyAmber
-                                )
-                            }
-                        }
-
-                        HStack(spacing: 12) {
-                            Image(systemName: "externaldrive.fill.badge.minus")
-                                .font(.system(size: 24, weight: .bold))
-                                .foregroundStyle(Color.tidyAccent)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(storageSummaryTitle)
-                                    .font(.system(size: 18, weight: .bold, design: .rounded))
-                                    .foregroundStyle(Color.tidyInk)
-                                    .contentTransition(.numericText())
-                                Text(storageSummaryDetail)
-                                    .font(.system(size: 13, weight: .medium, design: .rounded))
-                                    .foregroundStyle(Color.tidyMuted)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(16)
-                        .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.tidyHairline, lineWidth: 1))
-                    }
-                    .frame(maxWidth: 520)
-                    .opacity(revealContent ? 1 : 0)
-                    .offset(y: revealContent ? 0 : 20)
-
-                    VStack(spacing: 10) {
-                        Button(action: onDone) {
-                            Text("完成")
-                                .font(.system(size: 18, weight: .bold, design: .rounded))
-                                .foregroundStyle(.black)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 56)
-                                .background(Color.tidyAccent, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-
-                        if canContinue {
-                            Button("继续整理", action: onContinue)
-                                .font(.system(size: 16, weight: .bold, design: .rounded))
-                                .foregroundStyle(Color.tidyInk)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 48)
-                                .background(Color.tidySurface, in: Capsule())
-                                .overlay(Capsule().stroke(Color.tidyHairline, lineWidth: 1))
-            .buttonStyle(.plain)
-        }
-    }
-
-                    .frame(maxWidth: 520)
-                    .opacity(revealContent ? 1 : 0)
-                    .padding(.bottom, 28)
-                }
-                .padding(.horizontal, 22)
-                .frame(maxWidth: .infinity, minHeight: 650)
-            }
-        }
-        .task {
-            withAnimation(.spring(response: 0.65, dampingFraction: 0.72)) { revealRing = true }
-            withAnimation(.easeOut(duration: 0.85)) { burstParticles = true }
-            try? await Task.sleep(for: .milliseconds(220))
-            guard !Task.isCancelled else { return }
-            withAnimation(.spring(response: 0.52, dampingFraction: 0.86)) {
-                revealContent = true
-                displayedReviewedCount = summary.reviewedCount
-            }
-        }
-    }
-
-    private var storageSummaryTitle: String {
-        if summary.deletedCount > 0 {
-            return summary.deletedBytes > 0
-                ? L10n.format("已释放 %@", ByteSizeText.full(summary.deletedBytes))
-                : L10n.text("已完成删除")
-        }
-        if summary.pendingCount == 0 { return L10n.text("没有待删除项目") }
-        if summary.pendingBytes == 0 {
-            return L10n.text("正在计算预计空间…")
-        }
-        return L10n.format("预计可释放 %@", ByteSizeText.full(summary.pendingBytes))
-    }
-
-    private var storageSummaryDetail: String {
-        if summary.deletedCount > 0, summary.pendingCount > 0 {
-            return L10n.format("其余 %lld 项已保留在待删除，升级后可继续删除", summary.pendingCount)
-        }
-        if summary.deletedCount > 0 { return L10n.text("已移入最近删除，可在系统相册恢复") }
-        return L10n.text(summary.pendingCount == 0 ? "这次全部选择了保留" : "前往待删除页确认后才会清理")
-    }
-
-    private func summaryMetric(symbol: String, value: String, label: String, tint: Color) -> some View {
-        VStack(spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 25, weight: .bold))
-                .foregroundStyle(tint)
-            Text(value)
-                .font(.system(size: 27, weight: .black, design: .rounded))
-                .foregroundStyle(Color.tidyInk)
-                .contentTransition(.numericText())
-            // label 是纯 String，不会自动查表，必须显式走 L10n
-            Text(L10n.text(label))
-                .font(.system(size: 13, weight: .bold, design: .rounded))
-                .foregroundStyle(Color.tidyMuted)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 18)
-        .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.tidyHairline, lineWidth: 1))
-    }
-}
-
 /// 首页合集大图：照片铺满，左上角合集图标 + 范围，右上角数量，右下角一颗“开始整理”圆钮。
 /// 左下角的大标题不在这里画，由首页统一叠加，好做上下滚动切换
 struct PhotoCard: View {
@@ -885,7 +645,7 @@ struct PhotoCard: View {
         ZStack(alignment: .topLeading) {
             ArtworkView(photo: photo) {
                 onArtworkReady()
-                if !photo.isVideo { onMediaReady(photo.id) }
+                if !photo.isVideo || !isActive { onMediaReady(photo.id) }
             }
 
             // 视频未准备好时继续显示已经预载的封面，不把“正在加载”盖到首页上。
@@ -955,7 +715,8 @@ struct PhotoCard: View {
         .contentShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
         .task(id: photo.id) {
             if photo.isVideo {
-                videoPlayback.load(photo, muted: true, autoplay: isActive)
+                // 未展示的首页槽位只预载封面，不在启动动画背后创建 AVPlayer。
+                if isActive { videoPlayback.load(photo, muted: true, autoplay: true) }
             } else {
                 videoPlayback.stop()
             }

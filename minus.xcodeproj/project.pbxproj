@@ -40,6 +40,7 @@
 		A100000000000000000000AA /* AppIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000078 /* AppIcon.swift */; };
 		A100000000000000000000AB /* AppIconStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000079 /* AppIconStore.swift */; };
 		A100000000000000000000AC /* AppIconPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007A /* AppIconPickerView.swift */; };
+		A100000000000000000000AD /* PhotoLibraryPermissionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007B /* PhotoLibraryPermissionView.swift */; };
 		B10000000000000000000002 /* InsightsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* InsightsView.swift */; };
 		B20000000000000000000001 /* RevenueCat in Frameworks */ = {isa = PBXBuildFile; productRef = B20000000000000000000003 /* RevenueCat */; };
 		B20000000000000000000004 /* RevenueCatUI in Frameworks */ = {isa = PBXBuildFile; productRef = B20000000000000000000005 /* RevenueCatUI */; };
@@ -71,6 +72,11 @@
 		E47000000000000000000008 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E47000000000000000000015 /* PrivacyInfo.xcprivacy */; };
 		F84000000000000000000001 /* DeletionQuota.swift in Sources */ = {isa = PBXBuildFile; fileRef = F84000000000000000000002 /* DeletionQuota.swift */; };
 		F84000000000000000000003 /* ReviewRequestGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F84000000000000000000004 /* ReviewRequestGate.swift */; };
+		F85000000000000000000001 /* PhotoDecisionState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F85000000000000000000002 /* PhotoDecisionState.swift */; };
+		F85100000000000000000001 /* AssetStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F85100000000000000000002 /* AssetStorage.swift */; };
+		F85200000000000000000001 /* OrganizeSummaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F85200000000000000000002 /* OrganizeSummaryView.swift */; };
+		F85300000000000000000001 /* PhotoLibraryTimeIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = F85300000000000000000002 /* PhotoLibraryTimeIndex.swift */; };
+		F85400000000000000000001 /* MembershipState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F85400000000000000000002 /* MembershipState.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -133,6 +139,7 @@
 		A10000000000000000000078 /* AppIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIcon.swift; sourceTree = "<group>"; };
 		A10000000000000000000079 /* AppIconStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIconStore.swift; sourceTree = "<group>"; };
 		A1000000000000000000007A /* AppIconPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIconPickerView.swift; sourceTree = "<group>"; };
+		A1000000000000000000007B /* PhotoLibraryPermissionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryPermissionView.swift; sourceTree = "<group>"; };
 		B10000000000000000000001 /* InsightsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightsView.swift; sourceTree = "<group>"; };
 		C10000000000000000000011 /* AppLanguage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLanguage.swift; sourceTree = "<group>"; };
 		C10000000000000000000012 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -168,6 +175,11 @@
 		E47000000000000000000015 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		F84000000000000000000002 /* DeletionQuota.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeletionQuota.swift; sourceTree = "<group>"; };
 		F84000000000000000000004 /* ReviewRequestGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewRequestGate.swift; sourceTree = "<group>"; };
+		F85000000000000000000002 /* PhotoDecisionState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoDecisionState.swift; sourceTree = "<group>"; };
+		F85100000000000000000002 /* AssetStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssetStorage.swift; sourceTree = "<group>"; };
+		F85200000000000000000002 /* OrganizeSummaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrganizeSummaryView.swift; sourceTree = "<group>"; };
+		F85300000000000000000002 /* PhotoLibraryTimeIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryTimeIndex.swift; sourceTree = "<group>"; };
+		F85400000000000000000002 /* MembershipState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MembershipState.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -206,11 +218,16 @@
 				A10000000000000000000011 /* MinusApp.swift */,
 				A10000000000000000000012 /* ContentView.swift */,
 				D8F4C20793035DA12A101002 /* OrganizePhotoInfo.swift */,
+				F85000000000000000000002 /* PhotoDecisionState.swift */,
+				F85100000000000000000002 /* AssetStorage.swift */,
+				F85300000000000000000002 /* PhotoLibraryTimeIndex.swift */,
 				A10000000000000000000013 /* PhotoLibraryStore.swift */,
 				E47000000000000000000012 /* DailyBlindBoxWidgetSnapshot.swift */,
 				A10000000000000000000014 /* LaunchAnimationView.swift */,
 				A10000000000000000000017 /* OnboardingView.swift */,
+				A1000000000000000000007B /* PhotoLibraryPermissionView.swift */,
 				A10000000000000000000018 /* StoreShowcaseView.swift */,
+				F85400000000000000000002 /* MembershipState.swift */,
 				A10000000000000000000019 /* PurchaseStore.swift */,
 				A1000000000000000000001A /* PaywallView.swift */,
 				A1000000000000000000001B /* RemoteConfigStore.swift */,
@@ -247,6 +264,7 @@
 				C1000000000000000011000F /* PhotoListView.swift */,
 				C10000000000000000110011 /* AlbumViews.swift */,
 				C10000000000000000110013 /* HomeView.swift */,
+				F85200000000000000000002 /* OrganizeSummaryView.swift */,
 				C10000000000000000110015 /* OrganizeView.swift */,
 				F84000000000000000000002 /* DeletionQuota.swift */,
 				F84000000000000000000004 /* ReviewRequestGate.swift */,
@@ -416,11 +434,16 @@
 				F84000000000000000000001 /* DeletionQuota.swift in Sources */,
 				F84000000000000000000003 /* ReviewRequestGate.swift in Sources */,
 				D8F4C20793035DA12A101001 /* OrganizePhotoInfo.swift in Sources */,
+				F85000000000000000000001 /* PhotoDecisionState.swift in Sources */,
+				F85100000000000000000001 /* AssetStorage.swift in Sources */,
+				F85300000000000000000001 /* PhotoLibraryTimeIndex.swift in Sources */,
 				A10000000000000000000003 /* PhotoLibraryStore.swift in Sources */,
 				E47000000000000000000003 /* DailyBlindBoxWidgetSnapshot.swift in Sources */,
 				A10000000000000000000004 /* LaunchAnimationView.swift in Sources */,
 				A10000000000000000000006 /* OnboardingView.swift in Sources */,
+				A100000000000000000000AD /* PhotoLibraryPermissionView.swift in Sources */,
 				A10000000000000000000007 /* StoreShowcaseView.swift in Sources */,
+				F85400000000000000000001 /* MembershipState.swift in Sources */,
 				A10000000000000000000008 /* PurchaseStore.swift in Sources */,
 				A10000000000000000000009 /* PaywallView.swift in Sources */,
 				A1000000000000000000000A /* RemoteConfigStore.swift in Sources */,
@@ -455,6 +478,7 @@
 				C10000000000000000110010 /* PhotoListView.swift in Sources */,
 				C10000000000000000110012 /* AlbumViews.swift in Sources */,
 				C10000000000000000110014 /* HomeView.swift in Sources */,
+				F85200000000000000000001 /* OrganizeSummaryView.swift in Sources */,
 				C10000000000000000110016 /* OrganizeView.swift in Sources */,
 				C10000000000000000110018 /* OrganizeSwipeView.swift in Sources */,
 				D73B00000000000000000001 /* MediaPreviewView.swift in Sources */,
@@ -519,13 +543,13 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 7;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GCC_PREPROCESSOR_DEFINITIONS = (
 					"DEBUG=1",
 					"$(inherited)",
 				);
-				MARKETING_VERSION = 2.1.0;
+				MARKETING_VERSION = 2.2.0;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
@@ -538,9 +562,9 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 7;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
-				MARKETING_VERSION = 2.1.0;
+				MARKETING_VERSION = 2.2.0;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_VERSION = 5.0;
 			};
@@ -554,7 +578,6 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = TidyAlbum/Minus.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
 				DEVELOPMENT_TEAM = WSDX5V2E8G;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = TidyAlbum/Info.plist;
@@ -572,7 +595,6 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.bieny.minus;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REVENUECAT_API_KEY = appl_RAhTIIyJSXnSDRlPpzAhEfVCqzM;
@@ -592,7 +614,6 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = TidyAlbum/Minus.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
 				DEVELOPMENT_TEAM = WSDX5V2E8G;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = TidyAlbum/Info.plist;
@@ -610,7 +631,6 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.bieny.minus;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REVENUECAT_API_KEY = appl_RAhTIIyJSXnSDRlPpzAhEfVCqzM;
@@ -628,6 +648,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = TidyAlbum/Minus.entitlements;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 7;
 				DEVELOPMENT_TEAM = WSDX5V2E8G;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = DailyBlindBoxWidget/Info.plist;
@@ -655,6 +676,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = TidyAlbum/Minus.entitlements;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 7;
 				DEVELOPMENT_TEAM = WSDX5V2E8G;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = DailyBlindBoxWidget/Info.plist;

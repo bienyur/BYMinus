@@ -11,11 +11,12 @@ struct MinusApp: App {
     @StateObject private var feedbackStore = FeedbackStore()
     @StateObject private var reminders = OrganizeReminderStore()
     @State private var didInitializeUserServices = false
+    @State private var hasFinishedLaunch = false
     @AppStorage(AppLanguage.storageKey) private var appLanguage = AppLanguage.system.rawValue
 
     var body: some Scene {
         WindowGroup {
-            AppRootView()
+            AppRootView(onLaunchReady: { hasFinishedLaunch = true })
                 // 石墨主题是深色，锁定深色才能让状态栏、弹窗、系统控件跟着走
                 .preferredColorScheme(.dark)
                 .environmentObject(purchaseStore)
@@ -28,18 +29,22 @@ struct MinusApp: App {
                 .task(id: scenePhase) {
                     if scenePhase == .active { reminders.refresh() }
                 }
+                .onChange(of: scenePhase) { phase in
+                    guard phase == .active else { return }
+                    // 独立任务不会被系统授权弹窗引起的 inactive 状态取消。
+                    Task { await remoteConfig.refreshIfNeeded() }
+                }
                 .onChange(of: appLanguage) { _ in
                     reminders.refresh()
                 }
                 .task {
                     AnalyticsReporter.shared.track(.appOpen(launchSource: "cold_start"))
-                    // 先等系统确认网络通路可用，再读取远程配置。
+                    // 配置请求本身等待首次联网授权，放行后直接继续初始化。
                     await remoteConfig.refresh()
                 }
-                .task(id: remoteConfig.loadState.isLoaded) {
-                    // 配置成功代表联网权限已经放行；此后才初始化 RevenueCat 用户和后端账号。
-                    // 首次请求失败后，用户在配置页重试成功也会自动进入这里。
-                    guard remoteConfig.loadState.isLoaded,
+                .task(id: hasFinishedLaunch && remoteConfig.loadState.isLoaded) {
+                    // 启动遮罩淡出后才配置购买组件，避免磁盘、钥匙串和 SDK 初始化抢占动画帧。
+                    guard hasFinishedLaunch, remoteConfig.loadState.isLoaded,
                           !didInitializeUserServices else { return }
                     didInitializeUserServices = true
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum OnboardingPreference {
     static let completionKey = "tidyAlbum.hasCompletedOnboarding"
@@ -11,429 +12,676 @@ struct OnboardingView: View {
     @State private var selectedPage = 0
 
     private let pages = OnboardingPage.allCases
+    private var currentPage: OnboardingPage { pages[selectedPage] }
+    private var isLastPage: Bool { selectedPage == pages.count - 1 }
 
     var body: some View {
         GeometryReader { proxy in
-            let isRegular = proxy.size.width >= 700
+            let isWide = proxy.size.width >= 700
 
             VStack(spacing: 0) {
-                header(isRegular: isRegular)
+                header
+                    .padding(.horizontal, isWide ? 36 : 24)
 
                 TabView(selection: $selectedPage) {
-                    ForEach(Array(pages.enumerated()), id: \.element.id) { index, page in
-                        OnboardingPageView(
-                            page: page,
-                            availableHeight: proxy.size.height,
-                            availableWidth: proxy.size.width
-                        )
-                        .tag(index)
+                    ForEach(pages) { page in
+                        OnboardingPageView(page: page, isActive: selectedPage == page.rawValue)
+                            .padding(.horizontal, isWide ? 36 : 24)
+                            .tag(page.rawValue)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
 
-                footer(isRegular: isRegular)
-                    .frame(maxWidth: isRegular ? 640 : .infinity)
+                footer
+                    .frame(maxWidth: 540)
+                    .padding(.horizontal, isWide ? 36 : 24)
+                    .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: isRegular ? 900 : .infinity)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, isRegular ? 44 : 22)
-            .padding(.top, max(proxy.safeAreaInsets.top, 10))
-            .padding(.bottom, max(proxy.safeAreaInsets.bottom, isRegular ? 24 : 14))
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+            .frame(maxWidth: 1080)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background {
-            ZStack {
+            ZStack(alignment: .topTrailing) {
                 Color.tidyBackground
                 RadialGradient(
-                    colors: [Color.tidyAccent.opacity(0.11), .clear],
+                    colors: [currentPage.tint.opacity(0.09), .clear],
                     center: .topTrailing,
-                    startRadius: 10,
-                    endRadius: 360
+                    startRadius: 0,
+                    endRadius: 460
                 )
             }
             .ignoresSafeArea()
         }
-        .animation(
-            reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.86),
-            value: selectedPage
-        )
+        .animation(.easeInOut(duration: reduceMotion ? 0 : 0.3), value: selectedPage)
     }
 
-    private func header(isRegular: Bool) -> some View {
+    private var header: some View {
         HStack {
-            HStack(spacing: isRegular ? 12 : 9) {
-                Image(systemName: "rectangle.stack.fill")
-                    .font(.system(size: isRegular ? 19 : 15, weight: .black))
-                    .foregroundStyle(Color.tidyOnAccent)
-                    .frame(width: isRegular ? 42 : 32, height: isRegular ? 42 : 32)
-                    .background(Color.tidyAccent, in: RoundedRectangle(cornerRadius: isRegular ? 13 : 10, style: .continuous))
-
-                Text("Minus")
-                    .font(.system(size: isRegular ? 24 : 19, weight: .bold, design: .rounded))
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(verbatim: "Minus")
+                    .font(.system(size: 27, weight: .heavy, design: .rounded))
+                    .tracking(-0.8)
                     .foregroundStyle(Color.tidyInk)
+                Circle()
+                    .fill(Color.tidyAccent)
+                    .frame(width: 6, height: 6)
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Minus")
 
             Spacer()
 
-            Button("跳过", action: completeWithoutRequestingAccess)
-                .font(.system(size: isRegular ? 16 : 14, weight: .semibold, design: .rounded))
+            Button("跳过", action: onComplete)
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(Color.tidyMuted)
-                .padding(.horizontal, isRegular ? 18 : 14)
-                .frame(height: isRegular ? 46 : 38)
-                .background(Color.tidySurface, in: Capsule())
+                .frame(minWidth: 56, minHeight: 44)
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("onboarding.skip")
         }
-        .frame(height: isRegular ? 62 : 48)
+        .frame(height: 48)
     }
 
-    private func footer(isRegular: Bool) -> some View {
-        VStack(spacing: isRegular ? 20 : 16) {
-            HStack(spacing: isRegular ? 9 : 7) {
-                ForEach(pages.indices, id: \.self) { index in
-                    Capsule()
-                        .fill(index == selectedPage ? Color.tidyAccent : Color.tidyHairline)
-                        .frame(
-                            width: index == selectedPage ? (isRegular ? 32 : 24) : (isRegular ? 9 : 7),
-                            height: isRegular ? 9 : 7
-                        )
+    private var footer: some View {
+        VStack(spacing: 16) {
+            HStack(spacing: 7) {
+                ForEach(pages) { page in
+                    Button {
+                        selectPage(page.rawValue)
+                    } label: {
+                        Capsule()
+                            .fill(page.rawValue <= selectedPage ? currentPage.tint : Color.tidyHairline)
+                            .frame(height: 3)
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        L10n.format("第 %lld 页，共 %lld 页", page.rawValue + 1, pages.count)
+                        + ", " + L10n.text(page.accessibilityTitle)
+                    )
+                    .accessibilityAddTraits(page == currentPage ? .isSelected : [])
+                    .accessibilityIdentifier("onboarding.page.\(page.rawValue)")
                 }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(L10n.format("第 %lld 页，共 %lld 页", selectedPage + 1, pages.count))
 
             HStack(spacing: 12) {
                 if selectedPage > 0 {
-                    Button(action: showPreviousPage) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: isRegular ? 19 : 16, weight: .bold))
+                    Button {
+                        selectPage(selectedPage - 1)
+                    } label: {
+                        Image(systemName: "arrow.left")
+                            .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(Color.tidyInk)
-                            .frame(width: isRegular ? 64 : 52, height: isRegular ? 64 : 54)
-                            .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: isRegular ? 21 : 18, style: .continuous))
+                            .frame(width: 56, height: 56)
+                            .background(Color.tidySurface, in: RoundedRectangle(cornerRadius: 19))
                             .overlay {
-                                RoundedRectangle(cornerRadius: isRegular ? 21 : 18, style: .continuous)
+                                RoundedRectangle(cornerRadius: 19)
                                     .stroke(Color.tidyHairline, lineWidth: 1)
                             }
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("上一页")
+                    .accessibilityIdentifier("onboarding.previous")
                 }
 
-                Button(action: primaryAction) {
-                    HStack(spacing: 9) {
-                        Text(primaryButtonTitle)
+                Button {
+                    if isLastPage {
+                        // 延续前置权限页取得的授权；演示本身从不读取或修改图库。
+                        onComplete()
+                    } else {
+                        selectPage(selectedPage + 1)
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Text(L10n.text(isLastPage ? "开始整理" : "继续"))
+                        Spacer(minLength: 0)
                         Image(systemName: isLastPage ? "checkmark" : "arrow.right")
                     }
-                    .font(.system(size: isRegular ? 19 : 16, weight: .bold, design: .rounded))
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
                     .foregroundStyle(Color.tidyOnAccent)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: isRegular ? 64 : 54)
-                    .background(Color.tidyAccent, in: RoundedRectangle(cornerRadius: isRegular ? 21 : 18, style: .continuous))
+                    .padding(.horizontal, 22)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .background(Color.tidyAccent, in: RoundedRectangle(cornerRadius: 19))
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("onboarding.continue")
             }
-
-            Text(footerNotice)
-                .font(.system(size: isRegular ? 13 : 11, weight: .medium, design: .rounded))
-                .foregroundStyle(Color.tidyMuted)
-                .multilineTextAlignment(.center)
-                .frame(minHeight: 14)
         }
     }
 
-    private var isLastPage: Bool {
-        selectedPage == pages.count - 1
-    }
-
-    private var primaryButtonTitle: String {
-        guard isLastPage else { return L10n.text("继续") }
-        return L10n.text("开始使用")
-    }
-
-    private var footerNotice: String {
-        if isLastPage {
-            return L10n.text("照片和分析结果都留在这台设备上")
+    private func selectPage(_ index: Int) {
+        guard pages.indices.contains(index), index != selectedPage else { return }
+        withAnimation(.easeInOut(duration: reduceMotion ? 0 : 0.3)) {
+            selectedPage = index
         }
-        return L10n.text("左右滑动也可切换引导页")
-    }
-
-    private func primaryAction() {
-        guard isLastPage else {
-            showNextPage()
-            return
-        }
-
-        // 引导只介绍产品，不弹系统权限框。用户在首页选择连接相册时，
-        // 再由 iOS 提供真正的权限选择。
-        onComplete()
-    }
-
-    private func showNextPage() {
-        guard selectedPage < pages.count - 1 else { return }
-        selectedPage += 1
         UISelectionFeedbackGenerator().selectionChanged()
-    }
-
-    private func showPreviousPage() {
-        guard selectedPage > 0 else { return }
-        selectedPage -= 1
-        UISelectionFeedbackGenerator().selectionChanged()
-    }
-
-    private func completeWithoutRequestingAccess() {
-        onComplete()
     }
 }
 
 private enum OnboardingPage: Int, CaseIterable, Identifiable {
-    case welcome
-    case swipe
-    case groups
-    case privacy
+    case swipe, groups, compression, ready
 
     var id: Int { rawValue }
 
-    var eyebrow: String {
+    var tint: Color {
         switch self {
-        case .welcome: L10n.text("轻松整理")
-        case .swipe: L10n.text("滑动决策")
-        case .groups: L10n.text("智能分组")
-        case .privacy: L10n.text("隐私优先")
+        case .swipe, .ready: .tidyAccent
+        case .groups: .tidyViolet
+        case .compression: .tidyCyan
+        }
+    }
+
+    var accessibilityTitle: String {
+        switch self {
+        case .swipe: "轻松整理"
+        case .groups: "智能分组"
+        case .compression: "视频压缩"
+        case .ready: "安心做减法"
         }
     }
 
     var title: String {
         switch self {
-        case .welcome: L10n.text("把相册里的\n多余减掉")
-        case .swipe: L10n.text("一滑一留，\n决定更快")
-        case .groups: L10n.text("相似照片，\n放在一起选")
-        case .privacy: L10n.text("整个过程，\n只在本机完成")
+        case .swipe: "相册轻一点，"
+        case .groups: "相似的回忆，"
+        case .compression: "给视频瘦身，"
+        case .ready: "每一次去留，"
         }
     }
 
-    var subtitle: String {
+    var highlightedTitle: String {
         switch self {
-        case .welcome: L10n.text("Minus 帮你逐张做决定，保留真正值得的回忆。")
-        case .swipe: L10n.text("左滑加入待删除，右滑保留。所有删除都会先等你统一确认。")
-        case .groups: L10n.text("截图、完全相同和连拍照片会自动归类，对比后再处理。")
-        case .privacy: L10n.text("使用 PhotoKit 和 Vision 在设备上读取与分析，不上传照片，不跟踪整理行为。")
+        case .swipe: "喜欢的留多一点。"
+        case .groups: "放在一起选。"
+        case .compression: "给空间松绑。"
+        case .ready: "都由你决定。"
+        }
+    }
+
+    var accessibilitySummary: String {
+        switch self {
+        case .swipe: "滑动或轻点，快速决定去留。标记删除后，还能随时撤回。"
+        case .groups: "重复、截图和连拍自动归类。相似照片放在一起，看清再选。"
+        case .compression: "在本机压缩视频，完成后对比画面，再选择保留原片或压缩版。"
+        case .ready: "标记后可撤回，删除前再次确认。照片分析与视频压缩，都在你的设备上完成。"
+        }
+    }
+
+    /// 减少动态效果时显示有意义的完成态，不运行演示计时器。
+    var stillPhase: Int {
+        switch self {
+        case .swipe: 4
+        case .groups, .compression, .ready: 3
+        }
+    }
+
+    /// 每一拍分别指定转场时长与停留时间；循环由 SwiftUI task 管理，离页即取消。
+    var beats: [(phase: Int, duration: Double, hold: UInt64)] {
+        switch self {
+        case .swipe:
+            [(1, 0.7, 1200), (2, 0.45, 650), (3, 0.35, 800),
+             (4, 0.7, 1200), (5, 0.45, 650), (6, 0.35, 1200)]
+        case .groups:
+            [(1, 0.85, 1500), (2, 0.5, 1100), (3, 0.4, 2000)]
+        case .compression:
+            [(1, 0.45, 700), (2, 1.8, 2000), (3, 0.4, 2200)]
+        case .ready:
+            [(1, 0.5, 1200), (2, 0.7, 1500), (3, 0.5, 2200)]
         }
     }
 }
 
 private struct OnboardingPageView: View {
     let page: OnboardingPage
-    let availableHeight: CGFloat
-    let availableWidth: CGFloat
+    let isActive: Bool
+
+    @ScaledMetric(relativeTo: .largeTitle) private var titleSize = 36
 
     var body: some View {
-        let isRegular = availableWidth >= 700
-        let isExpansive = isRegular && availableHeight >= 900
+        GeometryReader { proxy in
+            let isHorizontal = proxy.size.width >= 700 && proxy.size.width > proxy.size.height * 1.3
+            let isCompact = proxy.size.height < 570
+            let isShort = proxy.size.height < 430
+            let stageHeight = isShort
+                ? max(230, proxy.size.height - 110)
+                : min(480, max(300, proxy.size.height - 150))
 
-        VStack(spacing: 0) {
-            Spacer(minLength: isRegular ? 16 : 8)
-
-            OnboardingArtwork(page: page, isRegular: isRegular)
-                .frame(
-                    height: isExpansive
-                        ? min(max(availableHeight * 0.41, 410), 520)
-                        : (isRegular ? min(max(availableHeight * 0.36, 310), 390) : min(max(availableHeight * 0.36, 230), 330))
-                )
-
-            Spacer(minLength: isRegular ? 30 : 22)
-
-            VStack(spacing: isRegular ? 18 : 14) {
-                Text(page.eyebrow.uppercased())
-                    .font(.system(size: isRegular ? 15 : 12, weight: .black, design: .rounded))
-                    .tracking(isRegular ? 2.8 : 2.2)
-                    .foregroundStyle(Color.tidyAccent)
-
-                Text(page.title)
-                    .font(.system(size: isExpansive ? 46 : (isRegular ? 39 : (availableHeight < 700 ? 30 : 34)), weight: .bold, design: .rounded))
-                    .tracking(-0.7)
-                    .foregroundStyle(Color.tidyInk)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(2)
-
-                Text(page.subtitle)
-                    .font(.system(size: isRegular ? 18 : 15, weight: .medium, design: .rounded))
-                    .foregroundStyle(Color.tidyMuted)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(5)
-                    .frame(maxWidth: isRegular ? 540 : 330)
+            ScrollView(.vertical, showsIndicators: false) {
+                if isHorizontal {
+                    HStack(spacing: 36) {
+                        introduction(isCompact: false)
+                            .frame(maxWidth: .infinity)
+                        OnboardingDemoStage(page: page, isActive: isActive)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: max(280, min(430, proxy.size.height - 24)))
+                    }
+                    .frame(minHeight: proxy.size.height)
+                } else {
+                    VStack(alignment: .leading, spacing: isShort ? 16 : 26) {
+                        introduction(isCompact: isCompact, isShort: isShort)
+                        OnboardingDemoStage(page: page, isActive: isActive)
+                            .frame(height: stageHeight)
+                    }
+                    .padding(.top, isShort ? 8 : (isCompact ? 14 : 28))
+                    .padding(.bottom, isShort ? 8 : 14)
+                    .frame(maxWidth: 540)
+                    .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .center)
+                }
             }
-
-            Spacer(minLength: isRegular ? 30 : 22)
         }
-        .accessibilityElement(children: .combine)
+    }
+
+    private func introduction(isCompact: Bool, isShort: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(L10n.text(page.title))
+                .foregroundStyle(Color.tidyInk)
+            Text(L10n.text(page.highlightedTitle))
+                .foregroundStyle(page.tint)
+        }
+        .font(.system(size: titleSize * (isShort ? 0.76 : (isCompact ? 0.9 : 1)), weight: .bold, design: .rounded))
+        .tracking(-0.8)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.text(page.title) + " " + L10n.text(page.highlightedTitle))
+        .accessibilityHint(L10n.text(page.accessibilitySummary))
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
-private struct OnboardingArtwork: View {
+private struct OnboardingPlayback: Equatable {
+    let isActive: Bool
+    let isRunning: Bool
+    let reduceMotion: Bool
+}
+
+private struct OnboardingDemoStage: View {
     let page: OnboardingPage
-    let isRegular: Bool
+    let isActive: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var phase = 0
+
+    private var playback: OnboardingPlayback {
+        OnboardingPlayback(
+            isActive: isActive,
+            isRunning: isActive && scenePhase == .active && !reduceMotion,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let scale = min(proxy.size.width / 340, proxy.size.height / 340)
+            demo
+                .frame(width: 340, height: 340)
+                .scaleEffect(scale)
+                .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .accessibilityHidden(true)
+        .task(id: playback) { await runDemo() }
+    }
+
+    @ViewBuilder
+    private var demo: some View {
+        switch page {
+        case .swipe: OnboardingSwipeDemo(phase: phase)
+        case .groups: OnboardingGroupsDemo(phase: phase)
+        case .compression: OnboardingCompressionDemo(phase: phase)
+        case .ready: OnboardingSafetyDemo(phase: phase)
+        }
+    }
+
+    @MainActor
+    private func runDemo() async {
+        guard playback.isRunning else {
+            if reduceMotion {
+                reset(to: page.stillPhase)
+            }
+            return
+        }
+        reset(to: 0)
+        guard await wait(650) else { return }
+
+        while !Task.isCancelled {
+            for beat in page.beats {
+                withAnimation(.easeInOut(duration: beat.duration)) { phase = beat.phase }
+                guard await wait(beat.hold) else { return }
+            }
+            withAnimation(.easeInOut(duration: 0.45)) { phase = 0 }
+            guard await wait(1400) else { return }
+        }
+    }
+
+    private func reset(to value: Int) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { phase = value }
+    }
+
+    private func wait(_ milliseconds: UInt64) async -> Bool {
+        do {
+            try await Task.sleep(nanoseconds: milliseconds * 1_000_000)
+            return !Task.isCancelled
+        } catch {
+            return false
+        }
+    }
+}
+
+private struct OnboardingSwipeDemo: View {
+    let phase: Int
+
+    @AppStorage(OrganizeControlsPreference.swipeActionKey)
+    private var swipeActionRaw = OrganizeControlsPreference.defaultSwipeActionRaw
+
+    private var controls: OrganizeControlsPreference {
+        OrganizeControlsPreference(
+            buttonOrderRaw: OrganizeControlsPreference.defaultButtonOrderRaw,
+            swipeActionRaw: swipeActionRaw
+        )
+    }
+
+    private var isKeeping: Bool { phase >= 3 }
+    private var isPushed: Bool { phase == 1 || phase == 4 }
+    private var isFlying: Bool { phase == 2 || phase == 5 }
+    private var decision: SwipeDecision { isKeeping ? .keep : .delete }
+    private var tint: Color { isKeeping ? .tidyKeep : .tidyDanger }
+    private var direction: SwipeDirection { controls.exitDirection(for: decision) }
+    private var hasSwipeBinding: Bool {
+        SwipeDirection.allCases.contains { controls.decision(for: $0) == decision }
+    }
+
+    private var cardOffset: CGSize {
+        guard isPushed || isFlying else { return .zero }
+        return direction.exitOffset(distance: isFlying ? 370 : 64, from: .zero)
+    }
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 34, style: .continuous)
-                .fill(Color.tidySurface)
+            OnboardingPhoto(image: "SampleFlowers", width: 200, height: 240)
+                .rotationEffect(.degrees(9))
+                .offset(x: 13, y: -25)
+            OnboardingPhoto(image: "SampleLake", width: 204, height: 246)
+                .rotationEffect(.degrees(-5))
+                .offset(x: -7, y: -32)
+
+            OnboardingPhoto(image: isKeeping ? "SampleLake" : "SampleCity", width: 204, height: 246)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 34, style: .continuous)
-                        .stroke(Color.tidyHairline, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 23)
+                        .stroke(tint.opacity(isPushed || isFlying ? 0.9 : 0), lineWidth: 3)
                 }
+                .rotationEffect(.degrees(Double(cardOffset.width) / 7))
+                .offset(x: cardOffset.width, y: cardOffset.height - 35)
+                .opacity(isFlying || phase == 6 ? 0 : 1)
+                .id(isKeeping)
 
-            Group {
-                switch page {
-                case .welcome:
-                    welcomeArtwork
-                case .swipe:
-                    swipeArtwork
-                case .groups:
-                    groupsArtwork
-                case .privacy:
-                    privacyArtwork
-                }
+            HStack(spacing: 64) {
+                decisionLabel(.delete, title: "待删除", color: .tidyDanger)
+                decisionLabel(.keep, title: "保留", color: .tidyKeep)
             }
-            .scaleEffect(isRegular ? 1.38 : 1)
-        }
-        .frame(maxWidth: isRegular ? 620 : 390)
-        .shadow(color: Color.black.opacity(0.20), radius: 26, y: 16)
-    }
+            .offset(y: 123)
 
-    private var welcomeArtwork: some View {
-        ZStack {
-            onboardingCard(imageName: "SampleCity")
-                .rotationEffect(.degrees(-11))
-                .offset(x: -54, y: 8)
-            onboardingCard(imageName: "SampleBreakfast")
-                .rotationEffect(.degrees(11))
-                .offset(x: 54, y: 8)
-            onboardingCard(imageName: "SampleLake")
-                .offset(y: -8)
+            Image(systemName: hasSwipeBinding ? "hand.draw.fill" : "hand.tap.fill")
+                .font(.system(size: 29))
+                .foregroundStyle(.white.opacity(0.9))
+                .shadow(color: .black.opacity(0.4), radius: 5, y: 3)
+                .offset(
+                    x: hasSwipeBinding ? cardOffset.width * 0.65 + 12 : (isKeeping ? 80 : -80),
+                    y: hasSwipeBinding ? cardOffset.height * 0.4 + 45 : 126
+                )
+                .opacity(isPushed ? 1 : 0)
         }
     }
 
-    private var swipeArtwork: some View {
+    private func decisionLabel(_ decision: SwipeDecision, title: String, color: Color) -> some View {
+        let isHighlighted = self.decision == decision && (isPushed || isFlying)
+
+        return VStack(spacing: 7) {
+            Image(systemName: decision == .delete ? "xmark" : "checkmark")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(isHighlighted ? Color.tidyOnAccent : color)
+                .frame(width: 48, height: 48)
+                .background(isHighlighted ? color : Color.tidyElevated, in: Circle())
+                .overlay(Circle().stroke(color.opacity(0.35), lineWidth: 1))
+                .scaleEffect(isHighlighted ? 1.1 : 1)
+            Text(L10n.text(title))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(color)
+        }
+    }
+}
+
+private struct OnboardingGroupsDemo: View {
+    let phase: Int
+
+    private let images = ["SampleLake", "SampleLake", "SampleBreakfast", "SampleBreakfast", "SampleFlowers", "SampleFlowers"]
+    private let titles = ["相似", "截图", "连拍"]
+    private let colors: [Color] = [.tidyViolet, .tidyCyan, .tidyAmber]
+    private let scattered: [CGSize] = [
+        CGSize(width: -98, height: -89), CGSize(width: 8, height: -109),
+        CGSize(width: 102, height: -50), CGSize(width: -101, height: 47),
+        CGSize(width: 5, height: 91), CGSize(width: 104, height: 76)
+    ]
+
+    var body: some View {
         ZStack {
-            Image("SampleCoast")
-                .resizable()
-                .scaledToFill()
-                .frame(width: 156, height: 204)
-                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                .overlay(alignment: .bottomLeading) {
-                    LinearGradient(
-                        colors: [.clear, .black.opacity(0.54)],
-                        startPoint: .center,
-                        endPoint: .bottom
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                    .overlay(alignment: .bottomLeading) {
-                        Text("海岸公路 · 17:42")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(12)
+            ForEach(0..<3) { row in
+                HStack(spacing: 8) {
+                    Spacer().frame(width: 112)
+                    Text(L10n.text(titles[row]))
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Color.tidyInk)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14)
+                .frame(width: 296, height: 80)
+                .background(Color.tidyElevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 19))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 19)
+                        .stroke(colors[row].opacity(row == 0 && phase >= 2 ? 0.8 : 0.16), lineWidth: 1)
+                }
+                .offset(y: CGFloat(row) * 92 - 99)
+                .opacity(phase >= 1 ? 1 : 0)
+            }
+
+            ForEach(images.indices, id: \.self) { index in
+                let row = index / 2
+                let column = index % 2
+                Group {
+                    if row == 1 {
+                        screenshot
+                    } else {
+                        OnboardingPhoto(image: images[index], width: 70, height: 82, radius: 12)
                     }
                 }
-                .shadow(color: Color.black.opacity(0.20), radius: 18, y: 10)
-
-            decisionCircle(symbol: "xmark", tint: .tidyDanger)
-                .offset(x: -112, y: 70)
-            decisionCircle(symbol: "checkmark", tint: .tidyKeep)
-                .offset(x: 112, y: 70)
-
-            HStack(spacing: 36) {
-                Image(systemName: "arrow.left")
-                Image(systemName: "arrow.right")
+                .overlay(alignment: .bottomLeading) {
+                    if index == 0 && phase >= 3 {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 21, weight: .bold))
+                            .foregroundStyle(Color.tidyAccent)
+                            .background(Color.tidyBackground, in: Circle())
+                            .padding(3)
+                    }
+                }
+                .scaleEffect(phase >= 1 ? 0.78 : 1)
+                .rotationEffect(.degrees(phase >= 1 ? (column == 0 ? -7 : 4) : Double(index % 3 - 1) * 13))
+                .offset(
+                    x: phase >= 1 ? CGFloat(column) * 40 - 108 : scattered[index].width,
+                    y: phase >= 1 ? CGFloat(row) * 92 - 99 : scattered[index].height
+                )
             }
-            .font(.system(size: 18, weight: .black))
-            .foregroundStyle(Color.tidyMuted)
-            .offset(y: -104)
+
+            Image(systemName: "hand.tap.fill")
+                .font(.system(size: 26))
+                .foregroundStyle(.white.opacity(0.9))
+                .shadow(color: .black.opacity(0.4), radius: 5, y: 3)
+                .offset(x: -93, y: -77)
+                .opacity(phase == 2 ? 1 : 0)
         }
     }
 
-    private var groupsArtwork: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                groupTile(imageName: "SampleFlowers", symbol: "square.on.square", title: "重复", color: .tidyAccent)
-                groupTile(imageName: "SampleCoast", symbol: "rectangle.stack", title: "连拍", color: .tidyCyan)
-            }
-            HStack(spacing: 12) {
-                groupTile(imageName: "SampleBreakfast", symbol: "iphone", title: "截图", color: .tidyViolet)
-                groupTile(imageName: "SampleCat", symbol: "eye", title: "相似", color: .tidyAmber)
-            }
+    private var screenshot: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            RoundedRectangle(cornerRadius: 3).fill(Color.tidyViolet).frame(height: 18)
+            RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.15)).frame(width: 33, height: 4)
+            RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.08)).frame(height: 4)
+            RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.08)).frame(width: 24, height: 4)
+            Spacer(minLength: 0)
         }
+        .padding(8)
+        .frame(width: 70, height: 82)
+        .background(Color(red: 0.92, green: 0.92, blue: 0.95), in: RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
     }
+}
 
-    private var privacyArtwork: some View {
+private struct OnboardingCompressionDemo: View {
+    let phase: Int
+
+    private var progress: CGFloat { phase >= 2 ? 1 : (phase == 1 ? 0.12 : 0) }
+
+    var body: some View {
         ZStack {
-            Circle()
-                .fill(Color.tidyAccent.opacity(0.12))
-                .frame(width: 190, height: 190)
-            Circle()
-                .stroke(Color.tidyAccent.opacity(0.24), lineWidth: 1)
-                .frame(width: 230, height: 230)
+            OnboardingPhoto(image: "SampleCoast", width: 274, height: 154, radius: 19)
+                .overlay {
+                    Rectangle()
+                        .fill(Color.tidyCyan)
+                        .frame(width: 2)
+                        .shadow(color: .tidyCyan, radius: 8)
+                        .offset(x: -136 + progress * 272)
+                        .opacity(phase == 1 || phase == 2 ? 0.8 : 0)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 19))
+                .offset(y: -70)
 
-            Image(systemName: "iphone.gen3")
-                .font(.system(size: 116, weight: .light))
-                .foregroundStyle(Color.tidyInk)
+            HStack(spacing: 8) {
+                sizeCard(title: "压缩前", value: "128 MB", isCompressed: false)
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.tidyMuted)
+                sizeCard(title: "压缩后", value: phase >= 3 ? "42 MB" : "—", isCompressed: true)
+            }
+            .offset(y: 57)
 
-            Image(systemName: "lock.fill")
-                .font(.system(size: 28, weight: .bold))
-                .foregroundStyle(Color.tidyOnAccent)
-                .frame(width: 62, height: 62)
-                .background(Color.tidyAccent, in: Circle())
-                .overlay(Circle().stroke(Color.tidyBackground, lineWidth: 5))
-                .offset(x: 56, y: 68)
+            Capsule()
+                .fill(Color.tidyHairline)
+                .frame(width: 274, height: 4)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.tidyCyan)
+                        .frame(width: 274 * progress, height: 4)
+                }
+                .offset(y: 111)
+                .opacity(phase == 1 || phase == 2 ? 1 : 0)
         }
     }
 
-    private func onboardingCard(imageName: String) -> some View {
-        Image(imageName)
+    private func sizeCard(title: String, value: String, isCompressed: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(L10n.text(title))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.tidyMuted)
+            Text(verbatim: value)
+                .font(.system(size: 23, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(isCompressed ? Color.tidyCyan : Color.tidyInk)
+                .contentTransition(.opacity)
+        }
+        .frame(width: 100, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .background(Color.tidyElevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 15))
+        .overlay {
+            RoundedRectangle(cornerRadius: 15)
+                .stroke(isCompressed ? Color.tidyCyan.opacity(phase >= 3 ? 0.6 : 0.18) : Color.tidyHairline, lineWidth: 1)
+        }
+    }
+}
+
+private struct OnboardingSafetyDemo: View {
+    let phase: Int
+
+    private let images = ["SampleCity", "SampleBreakfast", "SampleFlowers"]
+
+    var body: some View {
+        ZStack {
+            VStack(spacing: 18) {
+                HStack {
+                    Text("待删除")
+                        .font(.system(size: 14, weight: .bold))
+                    Spacer()
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(phase == 2 ? Color.tidyAccent : Color.tidyMuted)
+                        .scaleEffect(phase == 2 ? 1.2 : 1)
+                }
+
+                HStack(spacing: 10) {
+                    ForEach(images.indices, id: \.self) { index in
+                        OnboardingPhoto(image: images[index], width: 70, height: 82, radius: 11)
+                            .overlay(alignment: .topTrailing) {
+                                Image(systemName: "minus.circle.fill")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(Color.tidyDanger)
+                                    .background(Color.tidyBackground, in: Circle())
+                                    .padding(4)
+                                    .opacity(phase >= 1 && !(index == 2 && phase == 2) ? 1 : 0)
+                            }
+                            .offset(y: index == 2 && phase == 2 ? -70 : 0)
+                            .rotationEffect(.degrees(index == 2 && phase == 2 ? 12 : 0))
+                            .opacity(index == 2 && phase == 2 ? 0.25 : 1)
+                    }
+                }
+
+                Label("确认删除", systemImage: "checkmark.shield")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(phase >= 3 ? Color.tidyOnAccent : Color.tidyAccent)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 40)
+                    .background(phase >= 3 ? Color.tidyAccent : Color.tidyAccent.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+            }
+            .foregroundStyle(Color.tidyInk)
+            .padding(20)
+            .frame(width: 278)
+            .background(Color.tidyElevated, in: RoundedRectangle(cornerRadius: 25))
+            .overlay(RoundedRectangle(cornerRadius: 25).stroke(.white.opacity(0.07), lineWidth: 1))
+            .shadow(color: .black.opacity(0.16), radius: 20, y: 12)
+            .offset(y: -12)
+
+            Image(systemName: "lock.shield.fill")
+                .font(.system(size: 28, weight: .medium))
+                .foregroundStyle(Color.tidyOnAccent)
+                .frame(width: 64, height: 64)
+                .background(Color.tidyAccent, in: RoundedRectangle(cornerRadius: 21))
+                .rotationEffect(.degrees(phase >= 3 ? 0 : 9))
+                .scaleEffect(phase >= 3 ? 1.06 : 1)
+                .shadow(color: .black.opacity(0.2), radius: 12, y: 7)
+                .offset(x: 100, y: -136)
+        }
+    }
+}
+
+private struct OnboardingPhoto: View {
+    let image: String
+    let width: CGFloat
+    let height: CGFloat
+    var radius: CGFloat = 23
+
+    var body: some View {
+        Image(image)
             .resizable()
             .scaledToFill()
-            .frame(width: 126, height: 174)
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .frame(width: width, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .stroke(.white.opacity(0.18), lineWidth: 1)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(.white.opacity(0.13), lineWidth: 1)
             }
-            .shadow(color: Color.black.opacity(0.22), radius: 16, y: 10)
-    }
-
-    private func decisionCircle(symbol: String, tint: Color) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 23, weight: .black))
-            .foregroundStyle(tint)
-            .frame(width: 58, height: 58)
-            .background(Color.tidyElevated, in: Circle())
-            .overlay(Circle().stroke(tint.opacity(0.4), lineWidth: 2))
-    }
-
-    private func groupTile(imageName: String, symbol: String, title: String, color: Color) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            Image(imageName)
-                .resizable()
-                .scaledToFill()
-
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.68)],
-                startPoint: .center,
-                endPoint: .bottom
-            )
-
-            HStack(spacing: 6) {
-                Image(systemName: symbol)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(color)
-                // title 是纯 String，不会自动查表，必须显式走 L10n 才能跟着语言切换
-                Text(L10n.text(title))
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-            }
-            .padding(10)
-        }
-        .frame(width: 116, height: 92)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(color.opacity(0.22), lineWidth: 1)
-        }
+            .shadow(color: .black.opacity(0.22), radius: 12, y: 7)
     }
 }

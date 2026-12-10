@@ -19,6 +19,7 @@ enum OrganizeProgressFormat {
 struct HomeProgressCard: View {
     let reviewedCount: Int
     let totalCount: Int
+    let isLoading: Bool
     let yearProgress: [YearProgress]
     let onOpenDetail: () -> Void
 
@@ -48,8 +49,8 @@ struct HomeProgressCard: View {
                 if totalCount > 0 {
                     summary
                     progressBar
-                } else {
-                    // 总数还没统计出来时数字都是 0，没有意义，换成一行加载提示
+                } else if isLoading {
+                    // 空相册也可能已经加载完成，不能只根据总数为 0 判断是否仍在统计。
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
@@ -59,6 +60,11 @@ struct HomeProgressCard: View {
                             .foregroundStyle(Color.tidyMuted)
                     }
                     .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                } else {
+                    Label("当前没有可访问的照片和视频", systemImage: "photo.on.rectangle.angled")
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.tidyMuted)
+                        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                 }
             }
             .padding(16)
@@ -84,7 +90,9 @@ struct HomeProgressCard: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("整理进度"))
-        .accessibilityValue(Text(L10n.format("已整理 %@ / %@", reviewedCount.formatted(), totalCount.formatted())))
+        .accessibilityValue(Text(totalCount == 0
+            ? L10n.text(isLoading ? "正在统计相册…" : "当前没有可访问的照片和视频")
+            : L10n.format("已整理 %@ / %@", reviewedCount.formatted(), totalCount.formatted())))
         .accessibilityHint(canOpenDetail ? Text("查看每个月的整理进度") : Text(""))
         .accessibilityAddTraits(.isButton)
     }

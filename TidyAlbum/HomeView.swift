@@ -3,7 +3,6 @@ import SwiftUI
 /// 首页：顶部是品牌名和搜索，接着是进度看板、合集轮播、分组磁贴和相册管理
 struct HomeView: View {
     @EnvironmentObject private var purchaseStore: PurchaseStore
-    @EnvironmentObject private var remoteConfig: RemoteConfigStore
 
     /// 首页常驻在视图树里，切到别的标签时只是隐藏；隐藏期间自动轮播暂停
     let isVisible: Bool
@@ -15,6 +14,7 @@ struct HomeView: View {
     let isLibraryAuthorized: Bool
     let isLibraryAccessDenied: Bool
     let isLibraryLoading: Bool
+    let hasLoadedLibrary: Bool
     let progressTotalCount: Int
     let reviewedCount: Int
     let remainingCount: Int
@@ -74,6 +74,7 @@ struct HomeView: View {
                 HomeProgressCard(
                     reviewedCount: reviewedCount,
                     totalCount: progressTotalCount,
+                    isLoading: !hasLoadedLibrary,
                     yearProgress: yearProgress,
                     onOpenDetail: onOpenProgress
                 )
@@ -365,7 +366,7 @@ struct HomeView: View {
                 scopeText: slide.scopeText,
                 count: slide.count,
                 symbol: slide.symbol,
-                isActive: activeHeroSlot == slot,
+                isActive: isVisible && activeHeroSlot == slot,
                 cardHeight: Self.heroHeight,
                 onArtworkReady: onHeroReady,
                 onMediaReady: markHeroReady
@@ -599,15 +600,10 @@ struct HomeView: View {
         return L10n.text("升级 Minus Pro") + "，" + L10n.text("免费试用")
     }
 
-    /// 调试包固定保留首页优惠入口，方便反复检查内购页面；正式包只向非会员展示。
+    /// 调试包与正式包一致：只有身份和权益确认后的免费用户才展示升级入口。
     private var shouldShowMembershipOffer: Bool {
-#if DEBUG
-        true
-#else
         isLibraryAuthorized
-            && remoteConfig.config.purchase.paywallEnabled
-            && !purchaseStore.isPro
-#endif
+            && purchaseStore.shouldOfferUpgrade
     }
 
     /// 分组标题：右边在已有分类时显示分类数，后台还在扫描就换成一枚“正在分析”的小标签

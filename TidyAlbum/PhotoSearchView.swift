@@ -19,6 +19,7 @@ struct PhotoSearchView<QuotaPrompt: View>: View {
     var freeQuota: OrganizeFreeQuota? = nil
     var finishOrganizingRequest = 0
     var onReachFreeQuota: ((_ exceeded: Bool) -> Bool)? = nil
+    var onPendingDeletionUsageChange: ((DeletionQuotaUsage.Pending) -> Void)? = nil
 
     @State private var query = ""
     @State private var request: PhotoSearchRequest?
@@ -76,7 +77,8 @@ struct PhotoSearchView<QuotaPrompt: View>: View {
                 onClose: { showsOrganizer = false },
                 freeQuota: freeQuota,
                 finishOrganizingRequest: finishOrganizingRequest,
-                onReachFreeQuota: onReachFreeQuota
+                onReachFreeQuota: onReachFreeQuota,
+                onPendingDeletionUsageChange: onPendingDeletionUsageChange
             )
             .modifier(OrganizeQuotaPrompts(
                 showPaywall: $showPaywall,

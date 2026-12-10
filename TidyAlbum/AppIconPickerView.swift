@@ -5,15 +5,14 @@ struct AppIconPickerView: View {
     @EnvironmentObject private var appIcons: AppIconStore
     @EnvironmentObject private var purchaseStore: PurchaseStore
     @EnvironmentObject private var photoLibrary: PhotoLibraryStore
-    @EnvironmentObject private var remoteConfig: RemoteConfigStore
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(AppIconMilestones.storageKey) private var highestOrganizedCount = 0
     @State private var showsPaywall = false
 
     private var organizedCount: Int { max(highestOrganizedCount, photoLibrary.reviewedCount) }
-    private var hasProAccess: Bool { purchaseStore.isPro || !remoteConfig.config.purchase.paywallEnabled }
+    private var hasProAccess: Bool { purchaseStore.isPro }
     private var checkingMembership: Bool {
-        remoteConfig.config.purchase.paywallEnabled && !purchaseStore.hasSyncedEntitlements
+        !purchaseStore.hasSyncedEntitlements
     }
 
     var body: some View {

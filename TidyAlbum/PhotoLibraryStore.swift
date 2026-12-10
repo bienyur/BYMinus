@@ -33,58 +33,6 @@ enum AlbumMergeError: Error {
     case sourceDeletionFailed
 }
 
-/// 按天或按月归档的一批照片。只存标识符，点开某一组时才真正加载缩略图
-struct TimeBucket: Identifiable, Equatable {
-    let id: String
-    /// 带年份的完整名字，用作图片列表的标题
-    let label: String
-    /// 上级已经交代了年月，列表行里只显示这一段
-    let shortLabel: String
-    let count: Int
-    let assetIdentifiers: [String]
-    /// 上一级的分桶键：天挂在月下面，月挂在年下面
-    let parentID: String?
-
-    /// 方块封面取这一组里最新的那张
-    var coverIdentifier: String? { assetIdentifiers.first }
-}
-
-/// 归档时的中间态。资产是按拍摄时间倒序取出的，所以 key 首次出现的顺序就是从新到旧
-private struct BucketAccumulator {
-    private var order: [String] = []
-    private var labels: [String: (full: String, short: String)] = [:]
-    private var parents: [String: String?] = [:]
-    private var identifiers: [String: [String]] = [:]
-
-    mutating func add(
-        _ identifier: String,
-        key: String,
-        parentID: String?,
-        makeLabels: () -> (String, String)
-    ) {
-        if identifiers[key] == nil {
-            order.append(key)
-            labels[key] = makeLabels()
-            parents[key] = parentID
-        }
-        identifiers[key, default: []].append(identifier)
-    }
-
-    var buckets: [TimeBucket] {
-        order.compactMap { key in
-            guard let ids = identifiers[key], let label = labels[key] else { return nil }
-            return TimeBucket(
-                id: key,
-                label: label.full,
-                shortLabel: label.short,
-                count: ids.count,
-                assetIdentifiers: ids,
-                parentID: parents[key] ?? nil
-            )
-        }
-    }
-}
-
 /// 某个自然月（按拍摄时间）的整理进度。总数把这个月已经删掉的也算进去，
 /// 否则删得越多分母越小，进度反而看不出变化。
 struct MonthProgress: Identifiable, Equatable {
@@ -230,6 +178,18 @@ private struct PhotoSearchAnalysisOutcome: Sendable {
     let analysis: PhotoSemanticSearchAnalyzer.Result?
 }
 
+private struct InitialLibrarySnapshot: @unchecked Sendable {
+    let assets: PHFetchResult<PHAsset>
+    let visibleIdentifiers: Set<String>
+    let missingDecisionIdentifiers: Set<String>
+    let searchablePhotoCount: Int
+    let currentMonthAddedCount: Int
+    let photos: [PhotoItem]
+    let pendingPhotos: [PhotoItem]
+    let homeCollections: [PhotoCollectionPreview]
+    let blindBoxIdentifiers: [String]
+}
+
 private struct ReleaseBreakdown {
     var photo = 0
     var video = 0
@@ -237,89 +197,6 @@ private struct ReleaseBreakdown {
     var other = 0
 
     var total: Int { photo + video + motion + other }
-}
-
-struct AssetStorageInfo: Equatable {
-    let byteSize: Int64
-    /// 原图不在本机，需要从 iCloud 下载
-    let isInCloud: Bool
-}
-
-enum AssetStorage {
-    static func videoRenditionSize(of asset: PHAsset) -> Int64? {
-        guard asset.mediaType == .video else { return nil }
-        return currentMediaResource(of: asset).flatMap(byteSize(of:))
-    }
-
-    static func currentMediaResource(of asset: PHAsset) -> PHAssetResource? {
-        let resources = PHAssetResource.assetResources(for: asset)
-        let currentType: PHAssetResourceType = asset.mediaType == .video ? .fullSizeVideo : .fullSizePhoto
-        let originalType: PHAssetResourceType = asset.mediaType == .video ? .video : .photo
-        return resources.first { $0.type == currentType }
-            ?? resources.first { $0.type == originalType }
-    }
-
-    private static func byteSize(of resource: PHAssetResource) -> Int64? {
-        guard let bytes = (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value, bytes > 0 else {
-            return nil
-        }
-        return bytes
-    }
-
-    /// 文件大小、本机可用性沿用图库原有的资源查询方式。
-    static func info(of asset: PHAsset) -> AssetStorageInfo {
-        let resources = PHAssetResource.assetResources(for: asset)
-
-        let resourceSize = resources
-            .compactMap(byteSize(of:))
-            .max()
-
-        // 读不到 locallyAvailable 时按本机处理，最多是少显示一个云端标识
-        let hasLocalResource = resources.contains { resource in
-            (resource.value(forKey: "locallyAvailable") as? NSNumber)?.boolValue ?? true
-        }
-
-        return AssetStorageInfo(
-            // 视频大小不能按单张图片的像素面积估算；读不到时保留“未知”。
-            byteSize: resourceSize ?? (asset.mediaType == .video ? 0 : Int64(Double(asset.pixelWidth * asset.pixelHeight) * 0.25)),
-            isInCloud: !resources.isEmpty && !hasLocalResource
-        )
-    }
-
-    /// 当前要播放的那份媒体（视频取 fullSizeVideo / video）是否只在 iCloud。
-    /// 只看这一份：缩略图、调整数据之类在本机，不代表原片能直接播。读不到标记时按本机处理
-    static func isCurrentMediaInCloud(forAssetIdentifier identifier: String) async -> Bool {
-        await Task.detached(priority: .userInitiated) {
-            guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject,
-                  let resource = currentMediaResource(of: asset) else { return false }
-            let isLocal = (resource.value(forKey: "locallyAvailable") as? NSNumber)?.boolValue ?? true
-            return !isLocal
-        }.value
-    }
-
-    /// 资源查询是同步的，批量调用会卡主线程，所以按需在后台取单张
-    static func info(forAssetIdentifier identifier: String) async -> AssetStorageInfo? {
-        await Task.detached(priority: .userInitiated) {
-            let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
-            guard let asset = assets.firstObject else { return nil }
-            return info(of: asset)
-        }.value
-    }
-
-    /// 整批放到后台一次算完，避免上千次同步资源查询堆在主线程上
-    static func infos(forAssetIdentifiers identifiers: [String]) async -> [String: AssetStorageInfo] {
-        guard !identifiers.isEmpty else { return [:] }
-
-        return await Task.detached(priority: .utility) {
-            let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
-            var result: [String: AssetStorageInfo] = [:]
-            result.reserveCapacity(assets.count)
-            assets.enumerateObjects { asset, _, _ in
-                result[asset.localIdentifier] = info(of: asset)
-            }
-            return result
-        }.value
-    }
 }
 
 enum ByteSizeText {
@@ -392,8 +269,7 @@ final class PhotoLibraryStore: ObservableObject {
     /// 刻意只存在本地 UserDefaults，卸载重装即归零，额度随之恢复。
     @Published private(set) var quotaDeletedCount = 0
     @Published private(set) var quotaReleasedBytes: Int64 = 0
-    @Published private var keptQuotaUsage = KeptQuotaUsage()
-    @Published private(set) var hasClaimedReviewReward = false
+    @Published private var freeQuotaLimits = FreeQuotaLimits.standard
     @Published private(set) var hasRequestedReview = false
     @Published private(set) var isLoading = false
     @Published private(set) var isScanning = false
@@ -404,7 +280,7 @@ final class PhotoLibraryStore: ObservableObject {
     @Published private(set) var cacheSizeBytes: Int64 = 0
     @Published private(set) var isClearingCache = false
 
-    private let imageManager = PHCachingImageManager()
+    private lazy var imageManager = PHCachingImageManager()
     private let defaults = UserDefaults.standard
     private let reviewRequestGate = ReviewRequestGate()
     private let batchSize = 120
@@ -434,13 +310,19 @@ final class PhotoLibraryStore: ObservableObject {
     private let decisionCountByDayKey = "tidyAlbum.decisionCountByDay"
     private let quotaDeletedCountKey = "tidyAlbum.quota.deletedCount"
     private let quotaReleasedBytesKey = "tidyAlbum.quota.releasedBytes"
-    private let reviewRewardClaimedKey = "tidyAlbum.quota.reviewRewardClaimed"
 
     private var keptIdentifiers: Set<String> = []
     private var pendingIdentifiers: Set<String> = []
+    private var visibleAssetIdentifiers: Set<String> = []
     private var systemGroups: [PhotoGroup] = []
     private var photoSearchIndex: [String: PhotoSearchIndexEntry] = [:]
     private var hasLoadedPhotoSearchIndex = false
+    /// 部分照片权限的选择结果可能晚于首次 fetch 到达，需要保留结果并监听可见范围变化。
+    private var observedLibraryAssets: PHFetchResult<PHAsset>?
+    private var libraryChangeObserver: PhotoLibraryChangeObserver?
+    private var libraryRefreshTask: Task<Void, Never>?
+    private var needsLibraryRefresh = false
+    private var libraryGeneration = 0
     /// 月份 key -> 该月累计释放的字节数
     private var releasedBytesByMonth: [String: Int] = [:]
     private var releasedBreakdownByMonth: [String: [String: Int]] = [:]
@@ -465,17 +347,15 @@ final class PhotoLibraryStore: ObservableObject {
     }
 
     var quotaDeletionLimit: Int {
-        FreeQuota.deletionCount
-            + (hasClaimedReviewReward ? FreeQuota.reviewRewardDeletionCount : 0)
+        freeQuotaLimits.count
     }
 
     var quotaReleasedBytesLimit: Int64 {
-        FreeQuota.releasedBytes
-            + (hasClaimedReviewReward ? FreeQuota.reviewRewardReleasedBytes : 0)
+        freeQuotaLimits.bytes
     }
 
     var remainingOrganizeQuota: OrganizeFreeQuota {
-        keptQuotaUsage.remainingQuota(
+        OrganizeFreeQuota.remaining(
             countLimit: quotaDeletionLimit,
             bytesLimit: quotaReleasedBytesLimit,
             deletedCount: quotaDeletedCount,
@@ -483,12 +363,14 @@ final class PhotoLibraryStore: ObservableObject {
         )
     }
 
-    func load(scanAfterLoading: Bool = true) async {
+    func load(scanAfterLoading: Bool = true, updatesWidget: Bool = true) async {
         guard !isLoading else { return }
         isLoading = true
         hasLoaded = false
+        libraryGeneration += 1
+        let generation = libraryGeneration
 
-        // 首次权限由首页按钮主动发起，不在应用启动时突然弹出。
+        // 首次权限由前置过渡页主动发起，这里只读取授权状态。
         authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
 
         // 清理记录只依赖本地存档，未授权时也要能显示历史战绩
@@ -498,7 +380,7 @@ final class PhotoLibraryStore: ObservableObject {
         guard isAuthorized else {
             photos = []
             homeCollections = []
-            publishBlindBoxWidget(remainingCount: nil)
+            if updatesWidget { publishBlindBoxWidget(remainingCount: nil) }
             pendingPhotos = []
             groups = []
             dailyBuckets = []
@@ -509,50 +391,215 @@ final class PhotoLibraryStore: ObservableObject {
             currentMonthAddedCount = 0
             libraryCount = 0
             searchablePhotoCount = 0
+            visibleAssetIdentifiers = []
             updateProgressCounts()
             resumeRemainingCount = 0
             resumeReviewedCount = 0
             isLoading = false
             hasLoaded = true
+            scheduleLibraryRefreshIfNeeded()
             return
         }
 
-        let allAssets = PHAsset.fetchAssets(with: mediaFetchOptions())
-        libraryCount = allAssets.count
-        homeCollections = makeHomeCollections()
-        searchablePhotoCount = PHAsset.fetchAssets(with: .image, options: nil).count
-        let validIdentifiers = identifiers(in: allAssets)
-        keptIdentifiers.formIntersection(validIdentifiers)
-        pendingIdentifiers.formIntersection(validIdentifiers)
+        observeLibraryChangesIfNeeded()
+        let recorded = PhotoDecisionState(kept: keptIdentifiers, pending: pendingIdentifiers)
+        let authorizationAtStart = authorization
+        let today = Self.dayKeyFormatter.string(from: Date())
+        let cachedBlindBox = defaults.string(forKey: blindBoxDayKey) == today
+            ? defaults.stringArray(forKey: blindBoxIdentifiersKey) : nil
+        let limit = batchSize
+        let work = Task.detached(priority: .userInitiated) {
+            self.makeInitialSnapshot(recorded: recorded, authorization: authorizationAtStart,
+                                     batchLimit: limit, cachedBlindBox: cachedBlindBox)
+        }
+        let snapshot = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        guard !Task.isCancelled, generation == libraryGeneration else {
+            isLoading = false
+            scheduleLibraryRefreshIfNeeded()
+            return
+        }
+        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == authorizationAtStart else {
+            isLoading = false
+            needsLibraryRefresh = true
+            scheduleLibraryRefreshIfNeeded()
+            return
+        }
+
+        observedLibraryAssets = snapshot.assets
+        libraryCount = snapshot.assets.count
+        searchablePhotoCount = snapshot.searchablePhotoCount
+        visibleAssetIdentifiers = snapshot.visibleIdentifiers
+        // 只清理完整授权时确认已不存在的旧记录；不覆盖等待期间新做的决定。
+        keptIdentifiers.subtract(snapshot.missingDecisionIdentifiers)
+        pendingIdentifiers.subtract(snapshot.missingDecisionIdentifiers)
         persistDecisionState()
         updateProgressCounts()
         resumeRemainingCount = max(progressTotalCount - reviewedCount, 0)
         resumeReviewedCount = reviewedCount
 
-        // 首屏只需要当前整理队列，先发布它；月份、分组和待删除数据随后补齐。
-        await loadNextBatch()
-
-        currentMonthAddedCount = countAddedInCurrentMonth(from: allAssets)
-        rebuildTimeBuckets(from: allAssets)
-        let pendingAssets = PHAsset.fetchAssets(
-            withLocalIdentifiers: Array(pendingIdentifiers),
-            options: sortedFetchOptions()
-        )
-        // 待删除页由单元格按需取图；启动时只建元数据，不能串行等待数百张缩略图。
-        pendingPhotos = (0..<min(pendingAssets.count, 300)).map {
-            makePhotoItem(asset: pendingAssets.object(at: $0), image: nil)
+        let decided = keptIdentifiers.union(pendingIdentifiers)
+        photos = snapshot.photos.filter { !decided.contains($0.id) }
+        let newPending = pendingPhotos.filter {
+            pendingIdentifiers.contains($0.id) && !recorded.pending.contains($0.id)
+                && visibleAssetIdentifiers.contains($0.id)
         }
-        systemGroups = makeSystemGroups(from: allAssets)
-        groups = systemGroups
+        pendingPhotos = Array((newPending + snapshot.pendingPhotos.filter { pendingIdentifiers.contains($0.id) }).prefix(300))
+        homeCollections = snapshot.homeCollections
+        defaults.set(today, forKey: blindBoxDayKey)
+        defaults.set(snapshot.blindBoxIdentifiers, forKey: blindBoxIdentifiersKey)
+        currentMonthAddedCount = snapshot.currentMonthAddedCount
+
+        await rebuildTimeBuckets(from: snapshot.assets)
+        guard !Task.isCancelled else { isLoading = false; return }
+        let system = await Task.detached(priority: .utility) {
+            self.makeSystemGroups(from: snapshot.assets)
+        }.value
+        guard !Task.isCancelled, generation == libraryGeneration else {
+            isLoading = false
+            return
+        }
+        systemGroups = system
+        groups = system
         await loadAlbums()
 
         isLoading = false
         hasLoaded = true
-
-        Task { await resolveOrganizeQuotaStorage() }
+        scheduleLibraryRefreshIfNeeded()
+        if updatesWidget { refreshBlindBoxWidget() }
 
         // Vision 扫描较慢，放在最后，让界面先可用
         if scanAfterLoading { await scanLibraryGroups() }
+    }
+
+    private nonisolated func makeInitialSnapshot(
+        recorded: PhotoDecisionState, authorization: PHAuthorizationStatus,
+        batchLimit: Int, cachedBlindBox: [String]?
+    ) -> InitialLibrarySnapshot {
+        let assets = PHAsset.fetchAssets(with: mediaFetchOptions())
+        let decided = recorded.kept.union(recorded.pending)
+        let month = Calendar.current.dateInterval(of: .month, for: Date())
+        var visible: Set<String> = []
+        visible.reserveCapacity(assets.count)
+        var queue: [PhotoItem] = []
+        var pending: [PhotoItem] = []
+        var currentMonthCount = 0
+        assets.enumerateObjects { asset, _, stop in
+            guard !Task.isCancelled else { stop.pointee = true; return }
+            let identifier = asset.localIdentifier
+            visible.insert(identifier)
+            if queue.count < batchLimit, !decided.contains(identifier) {
+                queue.append(self.makePhotoItem(asset: asset, image: nil))
+            }
+            if pending.count < 300, recorded.pending.contains(identifier) {
+                pending.append(self.makePhotoItem(asset: asset, image: nil))
+            }
+            if let date = asset.creationDate, let month, month.contains(date), date < month.end {
+                currentMonthCount += 1
+            }
+        }
+
+        var missing: Set<String> = []
+        if authorization == .authorized, !decided.isEmpty, !Task.isCancelled {
+            let options = PHFetchOptions()
+            options.includeHiddenAssets = true
+            options.includeAllBurstAssets = true
+            let recordedAssets = PHAsset.fetchAssets(withLocalIdentifiers: Array(decided), options: options)
+            let existing = self.identifiers(in: recordedAssets)
+            if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized {
+                let retained = recorded.reconciled(existingIdentifiers: existing)
+                missing = decided.subtracting(retained.kept.union(retained.pending))
+            }
+        }
+
+        var blindIDs = cachedBlindBox ?? []
+        if cachedBlindBox == nil, !Task.isCancelled {
+            var tried: Set<Int> = []
+            while blindIDs.count < Self.blindBoxSize, tried.count < min(assets.count, Self.blindBoxSize * 10) {
+                let index = Int.random(in: 0..<assets.count)
+                guard tried.insert(index).inserted else { continue }
+                let identifier = assets.object(at: index).localIdentifier
+                if !decided.contains(identifier) { blindIDs.append(identifier) }
+            }
+            if blindIDs.count < Self.blindBoxSize {
+                let selected = Set(blindIDs)
+                var remaining: [String] = []
+                assets.enumerateObjects { asset, _, stop in
+                    guard !Task.isCancelled else { stop.pointee = true; return }
+                    let identifier = asset.localIdentifier
+                    if !decided.contains(identifier), !selected.contains(identifier) { remaining.append(identifier) }
+                }
+                blindIDs += remaining.shuffled().prefix(Self.blindBoxSize - blindIDs.count)
+            }
+        }
+
+        func preview(_ kind: PhotoCollectionKind, keepEmpty: Bool = false) -> PhotoCollectionPreview? {
+            guard !Task.isCancelled, let result = kind.fetchAssets(), result.count > 0 else { return nil }
+            var count = 0
+            var covers: [PHAsset] = []
+            result.enumerateObjects { asset, _, stop in
+                guard !Task.isCancelled else { stop.pointee = true; return }
+                guard !decided.contains(asset.localIdentifier) else { return }
+                count += 1
+                if covers.count < 8 { covers.append(asset) }
+            }
+            guard let cover = covers.randomElement() ?? (keepEmpty ? result.firstObject : nil) else { return nil }
+            return PhotoCollectionPreview(kind: kind, cover: makePhotoItem(asset: cover, image: nil), count: count)
+        }
+        let blind = preview(.blindBox(identifiers: blindIDs), keepEmpty: true)
+        let week = preview(.recentlyAdded(days: 7))
+        let recent = (week?.count ?? 0) >= 6 ? week : preview(.recentlyAdded(days: 30))
+        return InitialLibrarySnapshot(
+            assets: assets, visibleIdentifiers: visible, missingDecisionIdentifiers: missing,
+            searchablePhotoCount: PHAsset.fetchAssets(with: .image, options: nil).count,
+            currentMonthAddedCount: currentMonthCount, photos: queue, pendingPhotos: pending,
+            homeCollections: [blind, recent].compactMap { $0 }, blindBoxIdentifiers: blindIDs
+        )
+    }
+
+    /// 从系统设置返回时，权限级别不变也可能换了一批所选照片。
+    func refreshLibraryAccessIfNeeded() {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status != authorization {
+            needsLibraryRefresh = true
+        } else if status == .limited, let previousAssets = observedLibraryAssets {
+            let currentAssets = PHAsset.fetchAssets(with: mediaFetchOptions())
+            if identifiers(in: currentAssets) != identifiers(in: previousAssets) {
+                needsLibraryRefresh = true
+            }
+        }
+        scheduleLibraryRefreshIfNeeded()
+    }
+
+    private func observeLibraryChangesIfNeeded() {
+        guard libraryChangeObserver == nil else { return }
+        libraryChangeObserver = PhotoLibraryChangeObserver { [weak self] change in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.authorization == .limited,
+                      let assets = self.observedLibraryAssets,
+                      let details = change.changeDetails(for: assets) else { return }
+                self.observedLibraryAssets = details.fetchResultAfterChanges
+                guard !details.hasIncrementalChanges
+                        || !details.insertedObjects.isEmpty
+                        || !details.removedObjects.isEmpty else { return }
+                self.needsLibraryRefresh = true
+                self.scheduleLibraryRefreshIfNeeded()
+            }
+        }
+    }
+
+    private func scheduleLibraryRefreshIfNeeded() {
+        guard needsLibraryRefresh, !isLoading else { return }
+        libraryRefreshTask?.cancel()
+        libraryRefreshTask = Task { @MainActor [weak self] in
+            // 合并系统选择器连续发来的变化；正在加载时保留标记，加载完成后再补一次。
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self else { return }
+            self.libraryRefreshTask = nil
+            guard !self.isLoading else { return }
+            self.needsLibraryRefresh = false
+            await self.load(scanAfterLoading: false)
+        }
     }
 
     /// 语言切换时只重建轻量的日期和月度文案，不重新读取缩略图或执行 Vision 扫描。
@@ -563,7 +610,7 @@ final class PhotoLibraryStore: ObservableObject {
         }
         let allAssets = PHAsset.fetchAssets(with: mediaFetchOptions())
         homeCollections = makeHomeCollections()
-        rebuildTimeBuckets(from: allAssets)
+        Task { await rebuildTimeBuckets(from: allAssets) }
         updateReleaseStats()
     }
 
@@ -585,6 +632,14 @@ final class PhotoLibraryStore: ObservableObject {
         if managesLoadingState { isLoading = true }
 
         let allAssets = PHAsset.fetchAssets(with: mediaFetchOptions())
+        let count = publishNextBatch(from: allAssets)
+        if managesLoadingState { isLoading = false }
+        scheduleLibraryRefreshIfNeeded()
+        return count
+    }
+
+    @discardableResult
+    private func publishNextBatch(from allAssets: PHFetchResult<PHAsset>) -> Int {
         var assetsToLoad: [PHAsset] = []
         assetsToLoad.reserveCapacity(batchSize)
 
@@ -604,49 +659,23 @@ final class PhotoLibraryStore: ObservableObject {
         photos = assetsToLoad
             .filter { !decidedIdentifiers.contains($0.localIdentifier) }
             .map { makePhotoItem(asset: $0, image: nil) }
-        if managesLoadingState { isLoading = false }
         return photos.count
     }
 
     /// 只读元数据把整个图库按天、按月、按年归档：这一步不取图，所以几千张也能秒出
-    private func rebuildTimeBuckets(from assets: PHFetchResult<PHAsset>) {
-        var days = BucketAccumulator()
-        var months = BucketAccumulator()
-        var years = BucketAccumulator()
-        var monthKeys: [String: String] = [:]
-        monthKeys.reserveCapacity(assets.count)
-
-        assets.enumerateObjects { asset, _, _ in
-            guard let date = asset.creationDate else { return }
-            let identifier = asset.localIdentifier
-            let monthID = self.monthKey(for: date)
-            let yearID = self.yearKey(for: date)
-            monthKeys[identifier] = monthID
-
-            days.add(identifier, key: Self.dayKeyFormatter.string(from: date), parentID: monthID) {
-                (
-                    L10n.date(date, template: "yMMMMd"),
-                    L10n.date(date, template: "MMMd")
-                )
-            }
-            months.add(identifier, key: monthID, parentID: yearID) {
-                (
-                    // 用缩写月名：左侧列宽固定，英文的 "September 2026" 放不下会被截断，
-                    // 换成 "Sep 2026" 刚好；中文的 yMMM 与 yMMMM 同为「2026年9月」，显示不变。
-                    L10n.date(date, template: "yMMM"),
-                    L10n.date(date, template: "MMM")
-                )
-            }
-            years.add(identifier, key: yearID, parentID: nil) {
-                let label = L10n.date(date, template: "y")
-                return (label, label)
-            }
+    private func rebuildTimeBuckets(from assets: PHFetchResult<PHAsset>) async {
+        let generation = libraryGeneration
+        let locale = L10n.locale
+        let work = Task.detached(priority: .utility) {
+            PhotoLibraryTimeIndex.build(from: assets, locale: locale)
         }
-
-        dailyBuckets = days.buckets
-        monthlyBuckets = months.buckets
-        yearBuckets = years.buckets
-        monthKeyByIdentifier = monthKeys
+        let snapshot = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        guard !Task.isCancelled, generation == libraryGeneration,
+              locale.identifier == L10n.locale.identifier else { return }
+        dailyBuckets = snapshot.days
+        monthlyBuckets = snapshot.months
+        yearBuckets = snapshot.years
+        monthKeyByIdentifier = snapshot.monthKeys
         rebuildYearProgress()
     }
 
@@ -703,11 +732,14 @@ final class PhotoLibraryStore: ObservableObject {
 
     /// 相簿列表。只取用户自己建的：系统智能相簿（最近项目、个人收藏等）不允许增删照片
     func loadAlbums() async {
-        guard isAuthorized else {
-            albums = []
-            return
-        }
+        guard isAuthorized else { albums = []; return }
+        let generation = libraryGeneration
+        let result = await Task.detached(priority: .utility) { self.fetchAlbums() }.value
+        guard !Task.isCancelled, generation == libraryGeneration, isAuthorized else { return }
+        albums = result
+    }
 
+    private nonisolated func fetchAlbums() -> [PhotoAlbum] {
         let collections = PHAssetCollection.fetchAssetCollections(
             with: .album,
             subtype: .albumRegular,
@@ -733,7 +765,7 @@ final class PhotoLibraryStore: ObservableObject {
                 )
             )
         }
-        albums = result.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        return result.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
     /// 与时间分组一致，先读取元数据，图片按可见区域加载。
@@ -990,6 +1022,13 @@ final class PhotoLibraryStore: ObservableObject {
         publishBlindBoxWidget(remainingCount: blindBoxPreview(on: now)?.count ?? 0, on: now)
     }
 
+    /// 首次启动在遮罩淡出后同步小组件；后续图库刷新直接发布新数量。
+    func refreshBlindBoxWidget() {
+        guard hasLoaded else { return }
+        let count = homeCollections.first { $0.kind.isBlindBox }?.count ?? 0
+        publishBlindBoxWidget(remainingCount: isAuthorized ? count : nil)
+    }
+
     private func publishBlindBoxWidget(remainingCount: Int?, on date: Date = .now) {
         let snapshot = DailyBlindBoxWidgetSnapshot(date: date, remainingCount: remainingCount, language: AppLanguage.selected.rawValue)
         if snapshot.writeIfChanged() {
@@ -1091,7 +1130,7 @@ final class PhotoLibraryStore: ObservableObject {
         return result
     }
 
-    private func mediaFetchOptions() -> PHFetchOptions {
+    private nonisolated func mediaFetchOptions() -> PHFetchOptions {
         let options = sortedFetchOptions()
         options.predicate = NSPredicate(
             format: "mediaType IN %@",
@@ -1345,19 +1384,26 @@ final class PhotoLibraryStore: ObservableObject {
     func scanLibraryGroups() async {
         guard isAuthorized, !isScanning else { return }
         isScanning = true
+        let generation = libraryGeneration
 
         let candidates = await loadScanCandidates(from: assetsForScan(limit: scanSampleSize))
+        guard generation == libraryGeneration else {
+            isScanning = false
+            return
+        }
         let visionGroups = await VisionGroupDetector.detect(from: candidates)
-        groups = systemGroups + visionGroups
         isScanning = false
+        guard generation == libraryGeneration else { return }
+        groups = systemGroups + visionGroups
 
         await annotateGroupStorage()
     }
 
-    /// 体积和云端状态要逐张查资源，放到后台一次算完再回填，界面上先显示张数
+    /// 后台统计只读资源元数据。探测每张原片会对云端资源持续触发 3164，
+    /// 未知大小留到用户查看或删除时再核实。
     private func annotateGroupStorage() async {
         let identifiers = Array(Set(groups.flatMap { $0.photos.compactMap(\.assetIdentifier) }))
-        let infos = await AssetStorage.infos(forAssetIdentifiers: identifiers)
+        let infos = await AssetStorage.infos(forAssetIdentifiers: identifiers, mode: .metadataOnly)
         guard !infos.isEmpty else { return }
 
         groups = groups.map { group in
@@ -1374,13 +1420,12 @@ final class PhotoLibraryStore: ObservableObject {
         }
     }
 
-    func recordDecision(for photo: PhotoItem, delete: Bool, countsTowardQuota: Bool = true) {
+    func recordDecision(for photo: PhotoItem, delete: Bool) {
         guard let identifier = photo.assetIdentifier else { return }
         // 保留改成删除这类改判不算新的一张，整理习惯里只数第一次处理
         let wasReviewed = keptIdentifiers.contains(identifier) || pendingIdentifiers.contains(identifier)
 
         if delete {
-            keptQuotaUsage.remove(identifier: identifier)
             keptIdentifiers.remove(identifier)
             pendingIdentifiers.insert(identifier)
             if !pendingPhotos.contains(where: { $0.assetIdentifier == identifier }) {
@@ -1390,33 +1435,12 @@ final class PhotoLibraryStore: ObservableObject {
             pendingIdentifiers.remove(identifier)
             keptIdentifiers.insert(identifier)
             pendingPhotos.removeAll { $0.assetIdentifier == identifier }
-            if countsTowardQuota {
-                keptQuotaUsage.record(identifier: identifier, byteSize: photo.byteSize)
-                if photo.byteSize <= 0 {
-                    Task { await resolveKeptQuotaStorage(for: [identifier]) }
-                }
-            }
         }
 
         if !wasReviewed { adjustTodayDecisionCount(by: 1) }
-        persistQuotaLedger()
         persistDecisionState()
         updateProgressCounts()
         refreshBlindBoxWidgetAfterDecision(for: identifier)
-    }
-
-    /// 确认删除前等待保留项目的体积补齐，避免快速连按时漏扣空间额度。
-    func resolveOrganizeQuotaStorage() async {
-        await resolveKeptQuotaStorage(for: keptQuotaUsage.unresolvedIdentifiers)
-    }
-
-    private func resolveKeptQuotaStorage(for identifiers: [String]) async {
-        let infos = await AssetStorage.infos(forAssetIdentifiers: identifiers)
-        guard !infos.isEmpty else { return }
-        for (identifier, info) in infos {
-            keptQuotaUsage.resolve(identifier: identifier, byteSize: info.byteSize)
-        }
-        persistQuotaLedger()
     }
 
     func isReviewed(_ photo: PhotoItem) -> Bool {
@@ -1432,13 +1456,11 @@ final class PhotoLibraryStore: ObservableObject {
         }
 
         for video in replacements {
-            keptQuotaUsage.replaceIdentifier(video.originalID, with: video.currentID)
             if keptIdentifiers.remove(video.originalID) != nil {
                 keptIdentifiers.insert(video.currentID)
             }
             pendingIdentifiers.remove(video.originalID)
         }
-        persistQuotaLedger()
         persistDecisionState()
         await load()
     }
@@ -1458,8 +1480,6 @@ final class PhotoLibraryStore: ObservableObject {
         keptIdentifiers.remove(identifier)
         pendingIdentifiers.remove(identifier)
         pendingPhotos.removeAll { $0.assetIdentifier == identifier }
-        keptQuotaUsage.remove(identifier: identifier)
-        persistQuotaLedger()
         persistDecisionState()
         updateProgressCounts()
         refreshBlindBoxWidgetAfterDecision(for: identifier)
@@ -1477,84 +1497,91 @@ final class PhotoLibraryStore: ObservableObject {
             return
         }
 
-        let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
-        guard assets.count > 0 else {
-            completion(.success(deletedAssetIdentifiers: []))
-            return
-        }
-
-        let assetArray = (0..<assets.count).map { assets.object(at: $0) }
-        // 必须在真正删除前统计，删掉之后就读不到资源大小了
-        var releaseBreakdown = ReleaseBreakdown()
-        for asset in assetArray {
-            let bytes = Int(max(AssetStorage.info(of: asset).byteSize, 0))
-            switch releaseKind(for: asset) {
-            case .photo: releaseBreakdown.photo += bytes
-            case .video: releaseBreakdown.video += bytes
-            case .motion: releaseBreakdown.motion += bytes
-            case .other: releaseBreakdown.other += bytes
+        Task { @MainActor [self] in
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
+            guard assets.count > 0 else {
+                completion(.success(deletedAssetIdentifiers: []))
+                return
             }
-        }
-        let freedBytes = Int64(releaseBreakdown.total)
-        // 删掉之后就读不到拍摄时间了，先按拍摄月份记下来，每月进度要靠它把删掉的算成已整理
-        var deletedByCreationMonth: [String: Int] = [:]
-        for asset in assetArray {
-            guard let date = asset.creationDate else { continue }
-            deletedByCreationMonth[monthKey(for: date), default: 0] += 1
-        }
 
-        PHPhotoLibrary.shared().performChanges({
-            PHAssetChangeRequest.deleteAssets(assetArray as NSArray)
-        }) { [weak self] success, _ in
-            Task { @MainActor in
-                guard success else {
-                    completion(.failed)
-                    return
+            let assetArray = (0..<assets.count).map { assets.object(at: $0) }
+            // 沿用确认额度时已核实的大小，避免二次读取失败导致成功删除后少记额度。
+            let knownSizes = Dictionary(photos.compactMap { photo -> (String, Int64)? in
+                guard let identifier = photo.assetIdentifier, photo.byteSize > 0 else { return nil }
+                return (identifier, photo.byteSize)
+            }, uniquingKeysWith: max)
+            let unresolvedIDs = assetArray.map(\.localIdentifier).filter { knownSizes[$0] == nil }
+            // 必须在真正删除前统计；只访问本机资源，不隐式下载云端原片。
+            let storage = await AssetStorage.infos(forAssetIdentifiers: unresolvedIDs)
+            var releaseBreakdown = ReleaseBreakdown()
+            for asset in assetArray {
+                let bytes = Int(max(knownSizes[asset.localIdentifier] ?? storage[asset.localIdentifier]?.byteSize ?? 0, 0))
+                switch releaseKind(for: asset) {
+                case .photo: releaseBreakdown.photo += bytes
+                case .video: releaseBreakdown.video += bytes
+                case .motion: releaseBreakdown.motion += bytes
+                case .other: releaseBreakdown.other += bytes
                 }
+            }
+            let freedBytes = Int64(releaseBreakdown.total)
+            // 删掉之后就读不到拍摄时间了，先按拍摄月份记下来，每月进度要靠它把删掉的算成已整理
+            var deletedByCreationMonth: [String: Int] = [:]
+            for asset in assetArray {
+                guard let date = asset.creationDate else { continue }
+                deletedByCreationMonth[monthKey(for: date), default: 0] += 1
+            }
 
-                guard let self else {
-                    completion(.success(deletedAssetIdentifiers: []))
-                    return
-                }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.deleteAssets(assetArray as NSArray)
+            }) { [weak self] success, _ in
+                Task { @MainActor in
+                    guard success else {
+                        completion(.failed)
+                        return
+                    }
 
-                let deletedIDs = Set(assetArray.map(\.localIdentifier))
-                self.keptIdentifiers.subtract(deletedIDs)
-                self.pendingIdentifiers.subtract(deletedIDs)
-                self.deletedCount += deletedIDs.count
-                self.deletedCountByCreationMonth.merge(deletedByCreationMonth, uniquingKeysWith: +)
-                self.pendingPhotos.removeAll { photo in
-                    guard let identifier = photo.assetIdentifier else { return false }
-                    return deletedIDs.contains(identifier)
-                }
-                self.pruneGroups(removingIdentifiers: deletedIDs)
-                self.pruneTimeBuckets(removingIdentifiers: deletedIDs)
-                self.recordRelease(releaseBreakdown, deletedCount: deletedIDs.count)
-                for identifier in deletedIDs {
-                    self.keptQuotaUsage.remove(identifier: identifier)
-                }
-                if countsTowardQuota {
-                    self.quotaDeletedCount += deletedIDs.count
-                    self.quotaReleasedBytes += max(freedBytes, 0)
-                }
-                self.persistQuotaLedger()
-                self.persistDecisionState()
-                self.updateProgressCounts()
+                    guard let self else {
+                        completion(.success(deletedAssetIdentifiers: []))
+                        return
+                    }
 
-                if self.pendingPhotos.isEmpty, !self.pendingIdentifiers.isEmpty {
-                    self.pendingPhotos = await self.loadPhotos(
-                        from: PHAsset.fetchAssets(
-                            withLocalIdentifiers: Array(self.pendingIdentifiers),
-                            options: self.sortedFetchOptions()
-                        ),
-                        limit: 300
-                    )
-                }
+                    let deletedIDs = Set(assetArray.map(\.localIdentifier))
+                    self.keptIdentifiers.subtract(deletedIDs)
+                    self.pendingIdentifiers.subtract(deletedIDs)
+                    self.visibleAssetIdentifiers.subtract(deletedIDs)
+                    self.deletedCount += deletedIDs.count
+                    self.deletedCountByCreationMonth.merge(deletedByCreationMonth, uniquingKeysWith: +)
+                    self.pendingPhotos.removeAll { photo in
+                        guard let identifier = photo.assetIdentifier else { return false }
+                        return deletedIDs.contains(identifier)
+                    }
+                    self.pruneGroups(removingIdentifiers: deletedIDs)
+                    self.pruneTimeBuckets(removingIdentifiers: deletedIDs)
+                    self.recordRelease(releaseBreakdown, deletedCount: deletedIDs.count)
+                    if countsTowardQuota {
+                        self.quotaDeletedCount += deletedIDs.count
+                        self.quotaReleasedBytes += max(freedBytes, 0)
+                    }
+                    self.persistQuotaLedger()
+                    self.persistDecisionState()
+                    self.updateProgressCounts()
 
-                let updatedAssets = PHAsset.fetchAssets(with: self.mediaFetchOptions())
-                self.libraryCount = updatedAssets.count
-                self.homeCollections = self.makeHomeCollections()
-                self.currentMonthAddedCount = self.countAddedInCurrentMonth(from: updatedAssets)
-                completion(.success(deletedAssetIdentifiers: deletedIDs))
+                    if self.pendingPhotos.isEmpty, !self.pendingIdentifiers.isEmpty {
+                        self.pendingPhotos = await self.loadPhotos(
+                            from: PHAsset.fetchAssets(
+                                withLocalIdentifiers: Array(self.pendingIdentifiers.intersection(self.visibleAssetIdentifiers)),
+                                options: self.sortedFetchOptions()
+                            ),
+                            limit: 300
+                        )
+                    }
+
+                    let updatedAssets = PHAsset.fetchAssets(with: self.mediaFetchOptions())
+                    self.libraryCount = updatedAssets.count
+                    self.homeCollections = self.makeHomeCollections()
+                    self.currentMonthAddedCount = self.countAddedInCurrentMonth(from: updatedAssets)
+                    completion(.success(deletedAssetIdentifiers: deletedIDs))
+                }
             }
         }
     }
@@ -1610,7 +1637,7 @@ final class PhotoLibraryStore: ObservableObject {
     }
 
     /// 这些分组只靠 PHAsset 的元数据判断，覆盖整个相册且几乎没有开销
-    private func makeSystemGroups(from allAssets: PHFetchResult<PHAsset>) -> [PhotoGroup] {
+    private nonisolated func makeSystemGroups(from allAssets: PHFetchResult<PHAsset>) -> [PhotoGroup] {
         var screenshots: [PHAsset] = []
         var bursts: [PHAsset] = []
         var livePhotos: [PHAsset] = []
@@ -1792,7 +1819,7 @@ final class PhotoLibraryStore: ObservableObject {
         }
     }
 
-    private func makePhotoItem(asset: PHAsset, image: UIImage?) -> PhotoItem {
+    private nonisolated func makePhotoItem(asset: PHAsset, image: UIImage?) -> PhotoItem {
         let date = asset.creationDate ?? Date()
         // kind 直接参与拼接展示，这里就要取到译文；tag 仍存中文 key，由展示层再查表
         let kind: String
@@ -1818,8 +1845,8 @@ final class PhotoLibraryStore: ObservableObject {
         }
 
         return PhotoItem(
-            title: L10n.date(date, template: "yMMMMd"),
-            detail: L10n.format("%@ · %@", L10n.time(date), kind),
+            title: asset.creationDate == nil ? L10n.date(date, template: "yMMMMd") : "",
+            detail: asset.creationDate == nil ? L10n.format("%@ · %@", L10n.time(date), kind) : "",
             pixelWidth: asset.pixelWidth,
             pixelHeight: asset.pixelHeight,
             artwork: .imported,
@@ -1999,7 +2026,7 @@ final class PhotoLibraryStore: ObservableObject {
         "\(Calendar.current.component(.year, from: date))"
     }
 
-    private func identifiers(in assets: PHFetchResult<PHAsset>) -> Set<String> {
+    private nonisolated func identifiers(in assets: PHFetchResult<PHAsset>) -> Set<String> {
         var result: Set<String> = []
         result.reserveCapacity(assets.count)
         assets.enumerateObjects { asset, _, _ in
@@ -2008,7 +2035,7 @@ final class PhotoLibraryStore: ObservableObject {
         return result
     }
 
-    private func sortedFetchOptions() -> PHFetchOptions {
+    private nonisolated func sortedFetchOptions() -> PHFetchOptions {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         return options
@@ -2033,20 +2060,15 @@ final class PhotoLibraryStore: ObservableObject {
     private func restoreQuotaLedger() {
         quotaDeletedCount = defaults.integer(forKey: quotaDeletedCountKey)
         quotaReleasedBytes = Int64(defaults.integer(forKey: quotaReleasedBytesKey))
-        keptQuotaUsage = KeptQuotaUsage(
-            defaults: defaults,
-            previouslyKeptIdentifiers: keptIdentifiers,
-            exemptIdentifiers: Set(defaults.stringArray(forKey: blindBoxIdentifiersKey) ?? [])
-        )
-        keptQuotaUsage.persist(to: defaults)
-        hasClaimedReviewReward = defaults.bool(forKey: reviewRewardClaimedKey)
+        // 旧版保留计费记录已废弃，历史保留项目不再占用额度；保留状态仍单独保存。
+        defaults.removeObject(forKey: "tidyAlbum.quota.keptBytesByIdentifier")
         hasRequestedReview = reviewRequestGate.hasRequestedReview
+        freeQuotaLimits = FreeQuotaLimits.restored(defaults: defaults)
     }
 
     private func persistQuotaLedger() {
         defaults.set(quotaDeletedCount, forKey: quotaDeletedCountKey)
         defaults.set(Int(quotaReleasedBytes), forKey: quotaReleasedBytesKey)
-        keptQuotaUsage.persist(to: defaults)
     }
 
     /// 唯一的评分资格入口，由主线程在实际调用系统评分前消费。
@@ -2056,31 +2078,19 @@ final class PhotoLibraryStore: ObservableObject {
         return true
     }
 
-    /// 评分结果不会回传；按产品约定，弹出 App 内评分框后即可领取一次。
-    @discardableResult
-    func grantReviewReward() -> Bool {
-        guard !hasClaimedReviewReward else { return false }
-        hasClaimedReviewReward = true
-        defaults.set(true, forKey: reviewRewardClaimedKey)
-        return true
-    }
-
 #if DEBUG
-    /// 调试用：清除统一评分标记和奖励领取状态，删除统计与额度消耗不动。
+    /// 调试用：仅清除系统评分请求记录。
     func resetReviewState() {
         reviewRequestGate.reset()
         hasRequestedReview = false
-        hasClaimedReviewReward = false
-        defaults.removeObject(forKey: reviewRewardClaimedKey)
     }
 
     /// 调试时不用卸载重装也能把额度归零。
     func resetQuotaLedger() {
         quotaDeletedCount = 0
         quotaReleasedBytes = 0
-        keptQuotaUsage = KeptQuotaUsage()
-        hasClaimedReviewReward = false
-        defaults.removeObject(forKey: reviewRewardClaimedKey)
+        FreeQuotaLimits.reset(defaults: defaults)
+        freeQuotaLimits = .standard
         persistQuotaLedger()
     }
 #endif
@@ -2096,10 +2106,12 @@ final class PhotoLibraryStore: ObservableObject {
     }
 
     private func updateProgressCounts() {
-        keptCount = keptIdentifiers.count
-        pendingCount = pendingIdentifiers.count
-        reviewedCount = keptIdentifiers.union(pendingIdentifiers).count + deletedCount
-        AppIconMilestones(defaults: defaults).record(organizedCount: reviewedCount)
+        let decisions = PhotoDecisionState(kept: keptIdentifiers, pending: pendingIdentifiers)
+        let visible = decisions.visible(in: visibleAssetIdentifiers)
+        keptCount = visible.kept.count
+        pendingCount = visible.pending.count
+        reviewedCount = visible.reviewedCount + deletedCount
+        AppIconMilestones(defaults: defaults).record(organizedCount: decisions.reviewedCount + deletedCount)
         rebuildYearProgress()
     }
 
@@ -2110,6 +2122,25 @@ final class PhotoLibraryStore: ObservableObject {
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter
     }()
+}
+
+/// PhotoKit 在后台队列发送通知，具体的状态更新由调用方切回 MainActor。
+private final class PhotoLibraryChangeObserver: NSObject, PHPhotoLibraryChangeObserver {
+    private let onChange: (PHChange) -> Void
+
+    init(onChange: @escaping (PHChange) -> Void) {
+        self.onChange = onChange
+        super.init()
+        PHPhotoLibrary.shared().register(self)
+    }
+
+    deinit {
+        PHPhotoLibrary.shared().unregisterChangeObserver(self)
+    }
+
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        onChange(changeInstance)
+    }
 }
 
 private enum PhotoSearchVocabulary {

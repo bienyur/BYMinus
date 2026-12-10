@@ -5,7 +5,7 @@ import Photos
 
 // The standalone suite never fetches or modifies the user's photo library.
 enum AssetStorage {
-    static func videoRenditionSize(of asset: PHAsset) -> Int64? {
+    static func videoRenditionSize(of asset: PHAsset) async -> Int64? {
         preconditionFailure("Review tests must not read the photo library")
     }
 }

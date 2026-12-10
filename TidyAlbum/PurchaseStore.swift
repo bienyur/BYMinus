@@ -95,26 +95,13 @@ private enum PaywallMetadataKey {
     static let recommended = "recommended"
 }
 
-/// 免费版整理额度上限，保留与确认删除合计消耗张数和体积。
+/// 免费版删除额度上限，仅成功确认删除的项目消耗张数和体积；保留不计额度。
 enum FreeQuota {
-    static let deletionCount = 20
-    static let releasedBytes: Int64 = 100 * 1_024 * 1_024
+    static let deletionCount = FreeQuotaLimits.standard.count
+    static let releasedBytes = FreeQuotaLimits.standard.bytes
 
-    /// 评分入口可领取一次的额外免费额度；已请求过评分时直接领取。
-    static let reviewRewardDeletionCount = 50
-    static let reviewRewardReleasedBytes: Int64 = 200 * 1_024 * 1_024
-
-    /// 用于设置页文案，随上限自动变化，避免调试构建里说的和实际拦截的不一致。
     static var summaryText: String {
         L10n.format("%lld 张或 %@", deletionCount, ByteSizeText.full(releasedBytes))
-    }
-
-    static var reviewRewardSummaryText: String {
-        L10n.format(
-            "%lld 张或 %@",
-            reviewRewardDeletionCount,
-            ByteSizeText.full(reviewRewardReleasedBytes)
-        )
     }
 }
 
@@ -286,15 +273,17 @@ final class PurchaseStore: ObservableObject {
     @Published private(set) var isConfigured = false
     @Published private(set) var isLoading = false
     @Published private(set) var isPurchasing = false
-    @Published private(set) var isPro = false
-    /// 是否已经拿到过一次会员状态。为 false 时说明还没同步完，此时不应把已付费用户误判成免费用户。
-    @Published private(set) var hasSyncedEntitlements = false
+    @Published private var membership = MembershipState()
+    var isPro: Bool { membership.isPro }
+    var hasSyncedEntitlements: Bool { membership.hasSyncedEntitlements }
+    var shouldOfferUpgrade: Bool { membership.shouldOfferUpgrade }
     @Published private(set) var userID = ""
     @Published private(set) var statusMessage = ""
     /// 付费墙方案列表，完全由当前 Offering 的 metadata 决定；后台未配置时为空。
     @Published private(set) var plans: [PaywallPlan] = []
     /// 只有 StoreKit 确实提供免费试用、且 RevenueCat 判定当前 Apple ID 符合资格时才会进入此集合。
     @Published private(set) var trialEligiblePlanIDs: Set<String> = []
+    private var configurationTask: Task<Bool, Never>?
 
     #if canImport(RevenueCat)
     @Published private(set) var offering: Offering?
@@ -302,15 +291,15 @@ final class PurchaseStore: ObservableObject {
     private var trialEligibilityTask: Task<Void, Never>?
     #endif
 
-    init() {
-        // 已有用户直接显示钥匙串保存的 RevenueCat 编号，不等待网络。
-        userID = RevenueCatAuthService.cachedUserID() ?? ""
-    }
-
-    /// RevenueCat 首次配置可能做磁盘和钥匙串工作，必须由启动动画结束后的 start() 延迟触发。
-    private func configureIfNeeded() -> Bool {
+    /// 磁盘和钥匙串初始化不占用 UI 线程；多个入口共用同一个配置任务。
+    private func configureIfNeeded() async -> Bool {
         if isConfigured { return true }
-        isConfigured = RevenueCatAuthService.configure()
+        if configurationTask == nil {
+            configurationTask = Task.detached(priority: .utility) {
+                RevenueCatAuthService.configure()
+            }
+        }
+        isConfigured = await configurationTask?.value ?? false
         #if canImport(RevenueCat)
         guard isConfigured else {
             statusMessage = L10n.text("请配置 Minus 的 RevenueCat Public SDK Key")
@@ -320,7 +309,10 @@ final class PurchaseStore: ObservableObject {
             customerInfoTask = Task { [weak self] in
                 guard let self else { return }
                 for await info in Purchases.shared.customerInfoStream {
-                    self.apply(info)
+                    // 初始空缓存不能冒充免费状态；身份恢复后的有效会员信息可直接生效。
+                    self.membership.receiveStreamEntitlement(
+                        isActive: info.entitlements[RevenueCatConfiguration.entitlementIdentifier]?.isActive == true
+                    )
                 }
             }
         }
@@ -342,7 +334,8 @@ final class PurchaseStore: ObservableObject {
     }
 
     var membershipLabel: String {
-        isPro ? L10n.text("Minus Pro 已解锁") : L10n.text("免费版")
+        guard hasSyncedEntitlements else { return L10n.text("正在同步会员状态…") }
+        return isPro ? L10n.text("Minus Pro 已解锁") : L10n.text("免费版")
     }
 
     var storeLabel: String {
@@ -356,22 +349,29 @@ final class PurchaseStore: ObservableObject {
 
     func start() async {
         guard !isLoading else { return }
-        guard configureIfNeeded() else { return }
+        isLoading = true
+        defer { isLoading = false }
+        // 钥匙串访问放到后台，也不在 App / 启动视图初始化时同步读取。
+        if userID.isEmpty {
+            userID = await Task.detached(priority: .utility) {
+                RevenueCatAuthService.cachedUserID() ?? ""
+            }.value
+        }
+        guard await configureIfNeeded() else { return }
         // 真正首次安装没有钥匙串记录；配置完成后立刻展示 RevenueCat 生成的匿名编号。
         if userID.isEmpty {
             userID = RevenueCatAuthService.currentUserID() ?? ""
         }
-        isLoading = true
-        defer { isLoading = false }
-
         #if canImport(RevenueCat)
         do {
             userID = try await RevenueCatAuthService().stableUserID()
+            membership.confirmIdentity()
             async let offeringsRequest = Purchases.shared.offerings()
-            async let customerInfoRequest = Purchases.shared.customerInfo()
-            let (offerings, customerInfo) = try await (offeringsRequest, customerInfoRequest)
-            apply(offerings.current)
+            let customerInfo = try await Purchases.shared.customerInfo()
+            // 优先恢复权益，套餐价格加载失败也不能把会员状态留在未知。
             apply(customerInfo)
+            let offerings = try await offeringsRequest
+            apply(offerings.current)
         } catch {
             statusMessage = L10n.format("会员信息加载失败：%@", error.localizedDescription)
         }
@@ -379,16 +379,18 @@ final class PurchaseStore: ObservableObject {
     }
 
     func refresh() async {
-        guard configureIfNeeded() else { return }
+        guard await configureIfNeeded() else { return }
 
         #if canImport(RevenueCat)
         do {
             // 首次联网失败后再次刷新时，先确保 RevenueCat 已切到本机稳定编号。
             userID = try await RevenueCatAuthService().stableUserID()
-            let offerings = try await Purchases.shared.offerings()
+            membership.confirmIdentity()
+            async let offeringsRequest = Purchases.shared.offerings()
             let customerInfo = try await Purchases.shared.customerInfo()
-            apply(offerings.current)
             apply(customerInfo)
+            let offerings = try await offeringsRequest
+            apply(offerings.current)
         } catch {
             statusMessage = L10n.format("会员状态刷新失败：%@", error.localizedDescription)
         }
@@ -396,16 +398,19 @@ final class PurchaseStore: ObservableObject {
     }
 
     func restorePurchases() async -> Bool {
-        guard configureIfNeeded() else {
+        guard !isPurchasing else { return false }
+        isPurchasing = true
+        defer { isPurchasing = false }
+
+        guard await configureIfNeeded() else {
             statusMessage = L10n.text("支付服务尚未配置。")
             return false
         }
 
-        isPurchasing = true
-        defer { isPurchasing = false }
-
         #if canImport(RevenueCat)
         do {
+            userID = try await RevenueCatAuthService().stableUserID()
+            membership.confirmIdentity()
             let customerInfo = try await Purchases.shared.restorePurchases()
             apply(customerInfo)
             statusMessage = isPro ? L10n.text("购买已恢复。") : L10n.text("没有找到可恢复的购买。")
@@ -551,8 +556,9 @@ final class PurchaseStore: ObservableObject {
     }
 
     private func apply(_ customerInfo: CustomerInfo) {
-        isPro = customerInfo.entitlements[RevenueCatConfiguration.entitlementIdentifier]?.isActive == true
-        hasSyncedEntitlements = true
+        membership.receiveEntitlement(
+            isActive: customerInfo.entitlements[RevenueCatConfiguration.entitlementIdentifier]?.isActive == true
+        )
     }
     #else
     func purchase(_ plan: PaywallPlan) async -> Bool { false }

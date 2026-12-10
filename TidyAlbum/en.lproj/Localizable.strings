@@ -359,13 +359,9 @@
 "免费版" = "Free";
 "免费额度还剩 %lld 张 / %@。" = "Free allowance remaining: %lld photos / %@.";
 "免费额度已用完" = "Free Allowance Used";
-"去评分并领取" = "Rate and Claim";
 "解锁 Minus Pro" = "Unlock Minus Pro";
 "为 Minus 点亮五星" = "Give Minus Five Stars";
-"前往 App Store 评分，即可领取 %@ 免费清理额度。" = "Rate Minus on the App Store to receive an extra %@ of free cleanup allowance.";
 "查看 Minus Pro" = "View Minus Pro";
-"评分领取 %@ 免费额度" = "Rate to get %@ free";
-"奖励已到账：额外获得 %@ 免费清理额度。" = "Reward received: an extra %@ of free cleanup allowance has been added.";
 "%@ · %@ 项" = "%@ · %@ items";
 "%@ 个相簿 · 新建或删除" = "%@ albums · Create or delete";
 "%@ %@ · %@ 项" = "%@ %@ · %@ items";
@@ -381,7 +377,6 @@
 "还差 %@ 张" = "%@ photos to go";
 "当前筛选共 %@ 项，显示最新 %@ 项 · 可在设置里调高上限" = "%@ matching items; showing the latest %@ · Increase the limit in Settings";
 "部分项目已不可用或不在当前照片访问范围内" = "Some items are unavailable or outside the current Photos access selection";
-"当前版本不限量开放全部整理能力。" = "All organizing features are currently available without limits.";
 "缓存" = "Cache";
 "缓存占用" = "Cache Usage";
 "清理缓存" = "Clear Cache";
@@ -393,7 +388,8 @@
 "无限整理你的相册" = "Organize Your Entire Library";
 "保留所有本机隐私能力，解锁不限数量与空间的确认删除。" = "Keep every on-device privacy feature and remove limits on confirmed deletion.";
 "无限整理" = "Unlimited Organizing";
-"不受免费 20 张或 100 MB 限制" = "No free limit of 20 photos or 100 MB";
+"无限删除" = "Unlimited Deletion";
+"免费删除额度为 %@，保留不占额度" = "Free deletion allowance: %@. Keeping items uses no allowance.";
 "全部智能分组" = "All Smart Groups";
 "持续使用重复、截图、连拍与相似照片分析" = "Continue using duplicate, screenshot, burst, and similarity analysis";
 "100% 本机处理" = "100% On-Device";
@@ -504,7 +500,7 @@
 "待确认 %@" = "%@ pending";
 "累计释放 %@" = "%@ freed in total";
 "已为你预选 %lld 张（保留★最佳）" = "%lld photos preselected (keep the ★ best)";
-"免费版可累计整理 %@，保留和删除均计入额度。实际价格以 App Store 为准。" = "The free version includes %@ of organizing in total. Both kept and deleted items count toward the allowance. Final pricing is shown by the App Store.";
+"免费版可累计删除 %@，保留不占额度。实际价格以 App Store 为准。" = "The free version includes %@ of deletions in total. Keeping items uses no allowance. Final pricing is shown by the App Store.";
 "第 %lld 页，共 %lld 页" = "Page %lld of %lld";
 "Minus，减掉多余的，留下值得的，照片只在本机分析" = "Minus. Remove the clutter. Keep what matters. Photos are analyzed only on this device.";
 "未命名相簿" = "Untitled Album";
@@ -827,12 +823,7 @@
 "免费额度已用满" = "Free quota used up";
 "免费额度不够了" = "Not enough free quota";
 "稍后" = "Later";
-"评个分，再领 %@ 免费额度" = "Rate us and get %@ more free";
-"这一轮标记的照片可以照常确认删除。评分后额度马上到账，接着整理不用停。" = "Photos marked this round can still be deleted. Your bonus arrives right after you rate, so you can keep going.";
-"这次要删除的超出了免费额度。评分后额度马上到账，再确认删除就行。" = "This deletion goes over your free quota. Rate us and the bonus arrives instantly, then confirm again.";
-"评分领取额度" = "Rate to Get Bonus";
 "升级 Minus Pro，无限整理" = "Upgrade to Minus Pro for unlimited cleanup";
-"额度已到账，可以接着整理了" = "Bonus added. Keep going";
 "免费额度已用满，再标记的会先留在待删除" = "Free quota used up. New marks will stay in Pending";
 "免费额度还剩 %lld 张" = "%lld free items left";
 "重置评分状态（调试）" = "Reset Rating State (Debug)";
@@ -846,12 +837,57 @@
 "升级 Minus Pro，删除全部" = "Upgrade to Minus Pro to Delete All";
 "仅删除 %lld 项" = "Delete Only %lld Items";
 "暂不删除" = "Not Now";
-"再领 %@ 免费额度" = "Claim %@ More Free Quota";
-"无需再次评分，领取后即可增加免费额度。超出新额度的项目仍会保留在待删除。" = "No need to rate again. Claim your extra free quota. Items beyond the new limit will stay in Pending.";
-"评分后可增加免费额度，接着整理不用停。超出新额度的项目会保留在待删除。" = "Rate us to get extra free quota and keep organizing. Items beyond the new limit will stay in Pending.";
-"这次删除超出了免费额度。评分领取额外额度后，请再次确认删除。" = "This deletion exceeds your free quota. Rate us to claim extra quota, then confirm deletion again.";
-"领取额外额度" = "Claim Extra Quota";
 
 /* 奖励额度用满后的升级提示 */
-"免费额度和奖励额度都已用满。升级后可不限量删除；继续整理时，超出额度的项目会保留在待删除。" = "Your free and bonus quotas are used up. Upgrade for unlimited deletion. If you keep organizing, items beyond your quota will stay in Pending.";
 "结束整理" = "Finish Organizing";
+
+/* 启动相册权限页 */
+"连接你的相册" = "Connect Your Photos";
+"当前没有可访问的照片和视频" = "No photos or videos are currently accessible";
+"正在等待授权…" = "Waiting for permission…";
+"你可以允许访问全部照片，或仅选择部分照片。" = "You can allow access to all photos or select specific photos.";
+"照片访问受到系统限制，请检查屏幕使用时间或设备管理设置。" = "Photos access is restricted. Check Screen Time or device management settings.";
+
+/* Animated onboarding */
+"安心做减法" = "Organize with confidence";
+"相册轻一点，" = "Less clutter.";
+"喜欢的留多一点。" = "More to love.";
+"相似的回忆，" = "Similar memories,";
+"放在一起选。" = "better together.";
+"给视频瘦身，" = "Smaller videos.";
+"给空间松绑。" = "Room for more.";
+"每一次去留，" = "Every memory.";
+"都由你决定。" = "Your decision.";
+"滑动或轻点，快速决定去留。标记删除后，还能随时撤回。" = "Swipe or tap to decide what stays. Anything marked for deletion can still be undone.";
+"重复、截图和连拍自动归类。相似照片放在一起，看清再选。" = "Duplicates, screenshots, and bursts sort into groups. Compare similar photos before you choose.";
+"在本机压缩视频，完成后对比画面，再选择保留原片或压缩版。" = "Compress videos on your device, compare the results, then keep the original or the smaller version.";
+"标记后可撤回，删除前再次确认。照片分析与视频压缩，都在你的设备上完成。" = "Undo your choices and confirm before deleting. Photo analysis and video compression stay on your device.";
+"本机处理，删除前由你确认" = "Processed on-device. You confirm every deletion.";
+"演示使用示例内容，不会修改相册" = "Sample content only. Your library stays untouched.";
+"功能演示" = "FEATURE PREVIEW";
+"播放演示" = "Play demo";
+"暂停演示" = "Pause demo";
+"重播演示" = "Replay demo";
+"可随时撤回" = "You can undo";
+"对比后再决定" = "Compare, then decide";
+"示例节省 86 MB" = "Example: 86 MB smaller";
+"先压缩，再对比" = "Compress, then compare";
+"删除前再次确认" = "Confirm before deleting";
+"照片不上传" = "Your photos stay private";
+
+/* Deletion quota usage */
+"已用 / 总额度" = "Used / total allowance";
+"删除数量" = "Deletions";
+"空间" = "Storage";
+"待确认删除" = "To delete";
+"%lld / %lld 项" = "%lld / %lld items";
+"%lld 项" = "%lld items";
+"待删除项目已达额度" = "Pending deletion limit";
+"确认删除后计入已用，保留不占额度。" = "Only confirmed deletions count. Keeping items doesn't.";
+
+/* Organizing results */
+"已释放空间" = "Space freed";
+"预计可释放" = "Potential space savings";
+"还有 %lld 项待确认" = "%lld items still pending";
+
+"正在同步会员状态…" = "Syncing membership…";

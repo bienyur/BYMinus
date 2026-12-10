@@ -5,7 +5,6 @@ struct PaywallView: View {
     var entryReason: String = "unknown"
 
     @EnvironmentObject private var purchaseStore: PurchaseStore
-    @EnvironmentObject private var remoteConfig: RemoteConfigStore
     @Environment(\.dismiss) private var dismiss
     @State private var selectedPlanID: String?
 
@@ -96,15 +95,13 @@ struct PaywallView: View {
 
     private var benefits: some View {
         VStack(spacing: 0) {
-            benefitRow(symbol: "infinity", title: "无限整理", detail: "不受免费 20 张或 100 MB 限制")
+            benefitRow(symbol: "infinity", title: "无限删除", detail: L10n.format("免费删除额度为 %@，保留不占额度", FreeQuota.summaryText))
             Divider().overlay(Color.tidyHairline).padding(.leading, 54)
             benefitRow(
                 symbol: "video.fill",
                 title: "无限视频压缩",
                 detail: L10n.format("免费版累计可压缩 %lld 条，会员不限条数", VideoCompressionQuota.freeLimit)
             )
-            Divider().overlay(Color.tidyHairline).padding(.leading, 54)
-            benefitRow(symbol: "app.gift.fill", title: "会员专属图标", detail: "解锁极光专属外观")
             Divider().overlay(Color.tidyHairline).padding(.leading, 54)
             benefitRow(symbol: "square.stack.3d.up.fill", title: "全部智能分组", detail: "持续使用重复、截图、连拍与相似照片分析")
             Divider().overlay(Color.tidyHairline).padding(.leading, 54)
@@ -283,26 +280,23 @@ struct PaywallView: View {
                     .foregroundStyle(Color.tidyMuted)
             }
 
-            // 恢复购买是全局唯一入口，可由远程配置关闭
-            if remoteConfig.config.purchase.restoreEnabled {
-                Divider().overlay(Color.tidyHairline)
+            Divider().overlay(Color.tidyHairline)
 
-                Button {
-                    Task { _ = await purchaseStore.restorePurchases() }
-                } label: {
-                    HStack {
-                        Text("恢复购买")
-                        Spacer()
-                        if purchaseStore.isPurchasing {
-                            ProgressView().tint(Color.tidyAccent)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                        }
+            Button {
+                Task { _ = await purchaseStore.restorePurchases() }
+            } label: {
+                HStack {
+                    Text("恢复购买")
+                    Spacer()
+                    if purchaseStore.isPurchasing {
+                        ProgressView().tint(Color.tidyAccent)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
                     }
-                    .foregroundStyle(Color.tidyAccent)
                 }
-                .disabled(purchaseStore.isPurchasing)
+                .foregroundStyle(Color.tidyAccent)
             }
+            .disabled(purchaseStore.isPurchasing)
 
             if !purchaseStore.statusMessage.isEmpty {
                 Text(purchaseStore.statusMessage)

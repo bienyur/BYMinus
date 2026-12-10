@@ -9,14 +9,17 @@ enum QuotaAndReviewTests {
     }
 
     static func main() {
-        checkKeptQuotaUsage()
+        checkDeletionOnlyQuota()
+        checkLocalAllowanceMigration()
+        checkQuotaUsageSummary()
+        checkDeletionNotices()
         let items = (0..<80).map { Item(id: $0, bytes: 1_048_576) }
-        let rewardQuota = OrganizeFreeQuota(remainingCount: 70, remainingBytes: 300 * 1_048_576)
-        let allowed = rewardQuota.allowedItems(from: items, byteSize: \.bytes)
+        let partialQuota = OrganizeFreeQuota(remainingCount: 70, remainingBytes: 300 * 1_048_576)
+        let allowed = partialQuota.allowedItems(from: items, byteSize: \.bytes)
         precondition(allowed.map(\.id) == Array(0..<70))
         precondition(items.filter { item in !allowed.contains { $0.id == item.id } }.count == 10)
 
-        // 以前已经删除的部分也占额度，奖励不是重置账本。
+        // 以前已经删除的部分仍然占额度，部分删除不重置账本。
         precondition(OrganizeFreeQuota(remainingCount: 50, remainingBytes: 250 * 1_048_576)
             .allowedItems(from: items, byteSize: \.bytes).count == 50)
 
@@ -51,7 +54,7 @@ enum QuotaAndReviewTests {
         let gate = ReviewRequestGate(defaults: defaults)
         precondition(!gate.hasRequestedReview)
         precondition(gate.consumeRequest())
-        // 删除、盲盒、奖励和延迟任务重复到达，共用同一份资格；重建对象也不会再请求。
+        // 删除、盲盒和延迟任务重复到达，共用同一份资格；重建对象也不会再请求。
         for _ in 0..<8 {
             precondition(!gate.consumeRequest())
             precondition(!ReviewRequestGate(defaults: defaults).consumeRequest())
@@ -72,70 +75,125 @@ enum QuotaAndReviewTests {
             migrated.reset()
             precondition(migrated.consumeRequest())
         }
-        print("PASS: kept/deleted combined quota, undo/reclassification, late size resolution, blind-box exemption, persistence/migration/reset, partial deletion, 1,000 quota cases, unified review gate")
+        print("PASS: accurate used/total/pending quota display, deletion-only count/byte quota, no notices for keep-only sessions including exhausted quota, deletion threshold/size-resolution notices, preserved allowance migration, partial deletion, 1,000 quota cases, unified review gate")
     }
 
-    private static func checkKeptQuotaUsage() {
-        let defaults = MemoryDefaults()
-        var usage = KeptQuotaUsage(
-            defaults: defaults,
-            previouslyKeptIdentifiers: ["kept", "blind-box"],
-            exemptIdentifiers: ["blind-box"]
+    private static func checkDeletionOnlyQuota() {
+        let full = OrganizeFreeQuota.remaining(countLimit: 4, bytesLimit: 100, deletedCount: 0, deletedBytes: 0)
+        precondition(full.remainingCount == 4 && full.remainingBytes == 100)
+
+        // 额度只由成功删除的张数和体积决定，不再接收或扣除保留账本。
+        let used = OrganizeFreeQuota.remaining(countLimit: 4, bytesLimit: 100, deletedCount: 2, deletedBytes: 30)
+        precondition(used.remainingCount == 2 && used.remainingBytes == 70)
+        precondition(used.allowedItems(from: [Int64(60), 50, 10], byteSize: { $0 }) == [60, 10])
+
+        let countExhausted = OrganizeFreeQuota.remaining(countLimit: 4, bytesLimit: 100, deletedCount: 4, deletedBytes: 30)
+        precondition(countExhausted.remainingCount == 0 && countExhausted.remainingBytes == 70)
+        let bytesExhausted = OrganizeFreeQuota.remaining(countLimit: 4, bytesLimit: 100, deletedCount: 1, deletedBytes: 100)
+        precondition(bytesExhausted.remainingCount == 3 && bytesExhausted.remainingBytes == 0)
+        let overLimit = OrganizeFreeQuota.remaining(countLimit: 4, bytesLimit: 100, deletedCount: 8, deletedBytes: 200)
+        precondition(overLimit.remainingCount == 0 && overLimit.remainingBytes == 0)
+        precondition(OrganizeFreeQuota.remaining(countLimit: 4, bytesLimit: 100, deletedCount: -1, deletedBytes: -1) == full)
+
+        // 历史已发放额度只改变本地上限，已成功删除的消耗继续保留。
+        let preserved = OrganizeFreeQuota.remaining(countLimit: 54, bytesLimit: 300, deletedCount: 2, deletedBytes: 30)
+        precondition(preserved.remainingCount == used.remainingCount + 50)
+        precondition(preserved.remainingBytes == used.remainingBytes + 200)
+    }
+
+    private static func checkLocalAllowanceMigration() {
+        let fresh = MemoryDefaults()
+        precondition(FreeQuotaLimits.restored(defaults: fresh) == .standard)
+        let review = ReviewRequestGate(defaults: fresh)
+        precondition(review.consumeRequest())
+        precondition(FreeQuotaLimits.restored(defaults: fresh) == .standard,
+                     "Requesting a rating must never increase allowance")
+        review.reset()
+        precondition(FreeQuotaLimits.restored(defaults: fresh) == .standard)
+
+        let existing = MemoryDefaults()
+        let oldKey = "tidyAlbum.quota.reviewRewardClaimed"
+        existing.set(true, forKey: oldKey)
+        existing.set(17, forKey: "tidyAlbum.quota.deletedCount")
+        let previousRequest = ReviewRequestGate(defaults: existing)
+        precondition(previousRequest.hasRequestedReview)
+        let preserved = FreeQuotaLimits.restored(defaults: existing)
+        precondition(preserved.count == 70 && preserved.bytes == 300 * 1_024 * 1_024)
+        precondition(!existing.bool(forKey: oldKey), "The obsolete flag must be removed on migration")
+        precondition(existing.integer(forKey: "tidyAlbum.quota.deletedCount") == 17,
+                     "Migration must preserve recorded usage")
+        for _ in 0..<5 {
+            precondition(FreeQuotaLimits.restored(defaults: existing) == preserved,
+                         "Relaunching must not add allowance again")
+        }
+        previousRequest.reset()
+        precondition(FreeQuotaLimits.restored(defaults: existing) == preserved,
+                     "Rating history must be independent of preserved allowance")
+        let remaining = OrganizeFreeQuota.remaining(
+            countLimit: preserved.count, bytesLimit: preserved.bytes, deletedCount: 17, deletedBytes: 15
         )
-        precondition(usage.count == 1 && usage.totalBytes == 0)
-        precondition(usage.unresolvedIdentifiers == ["kept"])
-        usage.resolve(identifier: "kept", byteSize: 40)
-        usage.record(identifier: "kept", byteSize: 0)
-        precondition(usage.count == 1 && usage.totalBytes == 40)
+        precondition(remaining.remainingCount == 53 && remaining.remainingBytes == preserved.bytes - 15)
+#if DEBUG
+        FreeQuotaLimits.reset(defaults: existing)
+        precondition(FreeQuotaLimits.restored(defaults: existing) == .standard)
+#endif
+    }
 
-        // 保留 1 项、已删除 2 项后，数量和体积都只剩一部分，可删除的项目据此裁剪。
-        let combined = usage.remainingQuota(countLimit: 4, bytesLimit: 100, deletedCount: 2, deletedBytes: 30)
-        precondition(combined.remainingCount == 1 && combined.remainingBytes == 30)
-        precondition(combined.allowedItems(from: [Int64(40), 20, 10], byteSize: { $0 }) == [20])
-        precondition(usage.remainingQuota(countLimit: 1, bytesLimit: 100, deletedCount: 0, deletedBytes: 0).remainingCount == 0)
-        precondition(usage.remainingQuota(countLimit: 4, bytesLimit: 40, deletedCount: 0, deletedBytes: 0).remainingBytes == 0)
-
-        usage.persist(to: defaults)
-        let restored = KeptQuotaUsage(
-            defaults: defaults,
-            previouslyKeptIdentifiers: ["kept", "blind-box"],
-            exemptIdentifiers: []
+    private static func checkQuotaUsageSummary() {
+        let pending = DeletionQuotaUsage(
+            countLimit: 20, bytesLimit: 100, usedCount: 0, usedBytes: 0,
+            pending: .init(count: 20, bytes: 100)
         )
-        precondition(restored == usage) // 重启沿用账本，不把免额度盲盒补计进去。
+        // 待确认项目可以触发提前提醒，但不能伪装成已经消耗的额度。
+        precondition(!pending.isExhausted)
+        precondition(pending.usedCount == 0 && pending.usedBytes == 0)
+        precondition(pending.pending.count == 20 && pending.pending.bytes == 100)
+        precondition(DeletionQuotaUsage.Pending(count: 1, bytes: nil).bytes == nil)
 
-        // 撤回或改判删除先返还保留额度，晚到的体积回填不能再扣；确认删除后总消耗不变。
-        usage.remove(identifier: "kept")
-        usage.resolve(identifier: "kept", byteSize: 40)
-        precondition(usage.count == 0 && usage.totalBytes == 0)
-        precondition(usage.remainingQuota(countLimit: 4, bytesLimit: 100, deletedCount: 3, deletedBytes: 70) == combined)
+        let countLimit = DeletionQuotaUsage(countLimit: 20, bytesLimit: 100, usedCount: 20, usedBytes: 60)
+        precondition(countLimit.isExhausted && countLimit.hasReachedCountLimit && !countLimit.hasReachedBytesLimit)
+        let bytesLimit = DeletionQuotaUsage(countLimit: 20, bytesLimit: 100, usedCount: 5, usedBytes: 100)
+        precondition(bytesLimit.isExhausted && !bytesLimit.hasReachedCountLimit && bytesLimit.hasReachedBytesLimit)
 
-        usage.record(identifier: "unknown", byteSize: -1)
-        precondition(usage.count == 1 && usage.totalBytes == 0)
-        usage.resolve(identifier: "unknown", byteSize: -1)
-        usage.resolve(identifier: "unknown", byteSize: 30)
-        usage.resolve(identifier: "unknown", byteSize: 50)
-        precondition(usage.totalBytes == 30)
-        usage.replaceIdentifier("unknown", with: "compressed")
-        usage.record(identifier: "compressed", byteSize: 20)
-        precondition(usage.count == 1 && usage.totalBytes == 30)
+        let preserved = DeletionQuotaUsage(countLimit: 70, bytesLimit: 300, usedCount: 20, usedBytes: 100)
+        precondition(!preserved.isExhausted)
+        precondition(preserved.countLimit == 70 && preserved.bytesLimit == 300)
+        precondition(preserved.usedCount == 20 && preserved.usedBytes == 100)
+        // 历史用量如果超过当前上限，也如实显示原值。
+        let overLimit = DeletionQuotaUsage(countLimit: 20, bytesLimit: 100, usedCount: 25, usedBytes: 120)
+        precondition(overLimit.isExhausted && overLimit.usedCount == 25 && overLimit.usedBytes == 120)
+    }
 
-        let exhausted = usage.remainingQuota(countLimit: 1, bytesLimit: 30, deletedCount: 0, deletedBytes: 0)
-        let rewarded = usage.remainingQuota(countLimit: 51, bytesLimit: 230, deletedCount: 0, deletedBytes: 0)
-        precondition(exhausted.remainingCount == 0 && exhausted.remainingBytes == 0)
-        precondition(rewarded.remainingCount == 50 && rewarded.remainingBytes == 200)
-        precondition(rewarded.countLimit! > exhausted.countLimit!)
+    private static func checkDeletionNotices() {
+        let quota = OrganizeFreeQuota(remainingCount: 20, remainingBytes: 100)
+        for justMarkedDeletion in [false, true] {
+            // 只保留照片时没有待删除项目，即使额度已耗尽也不显示额度提醒。
+            for remaining in [quota,
+                              OrganizeFreeQuota(remainingCount: 0, remainingBytes: 100),
+                              OrganizeFreeQuota(remainingCount: 20, remainingBytes: 0),
+                              OrganizeFreeQuota(remainingCount: 0, remainingBytes: 0)] {
+                precondition(remaining.noticeForStagedDeletion(count: 0, bytes: 0, justMarkedDeletion: justMarkedDeletion) == nil)
+            }
+        }
 
-        usage = KeptQuotaUsage()
-        usage.persist(to: defaults)
-        usage.resolve(identifier: "compressed", byteSize: 30)
-        precondition(usage.count == 0)
-        precondition(KeptQuotaUsage(defaults: defaults, previouslyKeptIdentifiers: ["kept"], exemptIdentifiers: []).count == 0)
+        precondition(quota.noticeForStagedDeletion(count: 16, bytes: 10, justMarkedDeletion: true) == nil)
+        precondition(quota.noticeForStagedDeletion(count: 17, bytes: 10, justMarkedDeletion: true) == .remainingCount(3))
+        precondition(quota.noticeForStagedDeletion(count: 17, bytes: 10, justMarkedDeletion: false) == nil)
+        precondition(quota.noticeForStagedDeletion(count: 20, bytes: 10, justMarkedDeletion: true) == .limitReached(exceeded: false))
+        precondition(quota.noticeForStagedDeletion(count: 21, bytes: 10, justMarkedDeletion: true) == .limitReached(exceeded: true))
+
+        // 删除项目的体积晚到时仍能提示空间上限；不依赖又做了一次删除手势。
+        precondition(quota.noticeForStagedDeletion(count: 1, bytes: 100, justMarkedDeletion: false) == .limitReached(exceeded: false))
+        precondition(quota.noticeForStagedDeletion(count: 1, bytes: 101, justMarkedDeletion: false) == .limitReached(exceeded: true))
+        precondition(OrganizeFreeQuota(remainingCount: 0, remainingBytes: 100)
+            .noticeForStagedDeletion(count: 1, bytes: 10, justMarkedDeletion: true) == .limitReached(exceeded: true))
     }
 }
 
 private final class MemoryDefaults: UserDefaults {
     private var values: [String: Any] = [:]
     override func bool(forKey defaultName: String) -> Bool { values[defaultName] as? Bool ?? false }
+    override func integer(forKey defaultName: String) -> Int { values[defaultName] as? Int ?? 0 }
     override func dictionary(forKey defaultName: String) -> [String: Any]? { values[defaultName] as? [String: Any] }
     override func set(_ value: Bool, forKey defaultName: String) { values[defaultName] = value }
     override func set(_ value: Any?, forKey defaultName: String) { values[defaultName] = value }

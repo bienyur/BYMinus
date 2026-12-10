@@ -5,7 +5,6 @@ struct SettingsView: View {
 
     @EnvironmentObject private var purchaseStore: PurchaseStore
     @EnvironmentObject private var videoCompressionQuota: VideoCompressionQuota
-    @EnvironmentObject private var remoteConfig: RemoteConfigStore
     @EnvironmentObject private var photoLibrary: PhotoLibraryStore
     @AppStorage(PhotoListLimit.key) private var photoListLimit = PhotoListLimit.defaultValue
     @AppStorage(AppLanguage.storageKey) private var appLanguage = AppLanguage.system.rawValue
@@ -29,25 +28,41 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section {
-                    // 远程可关闭支付入口，用于审核或临时下架内购
-                    if remoteConfig.config.purchase.paywallEnabled {
-                        Button {
-                            showsPaywall = true
-                        } label: {
-                            HStack(spacing: 12) {
-                                Label(
-                                    purchaseStore.membershipLabel,
-                                    systemImage: purchaseStore.isPro ? "checkmark.seal.fill" : "sparkles"
-                                )
-                                .foregroundStyle(purchaseStore.isPro ? Color.tidyAccent : Color.tidyInk)
-                                Spacer()
-                                Text(L10n.text(purchaseStore.isPro ? "已解锁" : "查看方案"))
-                                    .foregroundStyle(Color.tidyMuted)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(Color.tidyMuted)
+                    Button {
+                        showsPaywall = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Label(
+                                purchaseStore.membershipLabel,
+                                systemImage: purchaseStore.isPro ? "checkmark.seal.fill" : "sparkles"
+                            )
+                            .foregroundStyle(purchaseStore.isPro ? Color.tidyAccent : Color.tidyInk)
+                            Spacer()
+                            Text(L10n.text(purchaseStore.isPro ? "已解锁" : "查看方案"))
+                                .foregroundStyle(Color.tidyMuted)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Color.tidyMuted)
+                        }
+                    }
+
+                    Button {
+                        Task { _ = await purchaseStore.restorePurchases() }
+                    } label: {
+                        HStack {
+                            Label("恢复购买", systemImage: "arrow.clockwise")
+                            Spacer()
+                            if purchaseStore.isPurchasing {
+                                ProgressView()
                             }
                         }
+                    }
+                    .disabled(purchaseStore.isPurchasing)
+
+                    if !purchaseStore.statusMessage.isEmpty {
+                        Text(purchaseStore.statusMessage)
+                            .font(.footnote)
+                            .foregroundStyle(Color.tidyMuted)
                     }
 
                     HStack {
@@ -66,7 +81,7 @@ struct SettingsView: View {
                         Label("重置免费额度（调试）", systemImage: "arrow.counterclockwise.circle")
                     }
 
-                    // 恢复成没评过分：额度用完时重新出现「评分换额度」，下一次确认删除后再弹系统评分框
+                    // 仅重置系统评分请求记录，不改变免费额度。
                     Button(role: .destructive) {
                         photoLibrary.resetReviewState()
                         didResetReviewState = true
@@ -86,11 +101,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Minus Pro")
                 } footer: {
-                    if remoteConfig.config.purchase.paywallEnabled {
-                        Text(L10n.format("免费版可累计整理 %@，保留和删除均计入额度。实际价格以 App Store 为准。", FreeQuota.summaryText))
-                    } else {
-                        Text("当前版本不限量开放全部整理能力。")
-                    }
+                    Text(L10n.format("免费版可累计删除 %@，保留不占额度。实际价格以 App Store 为准。", FreeQuota.summaryText))
                 }
 
                 NotificationSettingsSection()

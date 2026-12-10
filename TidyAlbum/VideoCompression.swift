@@ -211,8 +211,9 @@ enum VideoCompression {
                 let original = try fetchVideo(identifier)
                 let input = try await requestEditingInput(for: original) { stage in progress(index, stage) }
                 guard let video = input.audiovisualAsset else { throw Failure.readFailed }
-                guard let previousBytes = fileSize(of: (video as? AVURLAsset)?.url)
-                    ?? AssetStorage.videoRenditionSize(of: original) else { throw Failure.sizeUnknown }
+                var measuredBytes = fileSize(of: (video as? AVURLAsset)?.url)
+                if measuredBytes == nil { measuredBytes = await AssetStorage.videoRenditionSize(of: original) }
+                guard let previousBytes = measuredBytes else { throw Failure.sizeUnknown }
 
                 let url = batch.directory.appendingPathComponent("\(index).mov")
                 var retainFile = false

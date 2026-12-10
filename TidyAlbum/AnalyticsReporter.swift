@@ -22,12 +22,10 @@ enum AnalyticsEvent {
     /// 删除真正成功（照片已移入系统“最近删除”）。source：pending（待删除页）/ session（整理页或搜索的本次删除）
     case deleteConfirm(source: String, photoCount: Int, freedMB: Int)
     /// 删除时免费额度不够。source 同 deleteConfirm；
-    /// prompt：offer（奖励或升级提示）/ paywall（付费页）/ partial_delete（额度内部分删除确认）。
+    /// prompt：offer（升级提示）/ paywall（付费页）/ partial_delete（额度内部分删除确认）。
     case quotaExceeded(source: String, prompt: String)
-    /// 额度提示里的选择：upgrade / rate / dismiss / continue（继续整理）/ finish（结束整理）。
+    /// 额度提示里的选择：upgrade / dismiss / continue（继续整理）/ finish（结束整理）。
     case quotaPromptAction(action: String)
-    /// 评分奖励额度到账
-    case reviewRewardGranted
     /// 反馈提交成功。category：suggestion / experience / bug / other，与生图 App 的同名事件口径一致
     case feedbackSubmit(category: String)
 
@@ -46,7 +44,6 @@ enum AnalyticsEvent {
         case .deleteConfirm: "delete_confirm"
         case .quotaExceeded: "quota_exceeded"
         case .quotaPromptAction: "quota_prompt_action"
-        case .reviewRewardGranted: "review_reward_granted"
         case .feedbackSubmit: "feedback_submit"
         }
     }
@@ -59,7 +56,7 @@ enum AnalyticsEvent {
         case .homeCollectionSwitch: "home"
         case .organizeStart, .organizeEnd: "organize"
         case .photosStaged, .deleteConfirm: "cleanup"
-        case .quotaExceeded, .quotaPromptAction, .reviewRewardGranted: "quota"
+        case .quotaExceeded, .quotaPromptAction: "quota"
         case .feedbackSubmit: "feedback"
         }
     }
@@ -88,7 +85,6 @@ enum AnalyticsEvent {
             ["source": source, "photo_count": photoCount, "freed_mb": freedMB]
         case let .quotaExceeded(source, prompt): ["source": source, "prompt": prompt]
         case .quotaPromptAction(let action): ["action": action]
-        case .reviewRewardGranted: [:]
         case .feedbackSubmit(let category): ["category": category, "has_images": false]
         }
     }
