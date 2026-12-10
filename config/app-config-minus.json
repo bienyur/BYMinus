@@ -12,9 +12,5 @@
       "ko": "몇 가지 문제를 수정하고 정리 속도를 높였어요."
     },
     "app_store_url": "https://apps.apple.com/app/id6805741070"
-  },
-  "purchase": {
-    "paywall_enabled": true,
-    "restore_enabled": true
   }
 }

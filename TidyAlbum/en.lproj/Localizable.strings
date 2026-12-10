@@ -819,7 +819,7 @@
 "下一枚：%@" = "Next: %@";
 "全部勋章都拿到了" = "All badges unlocked";
 
-/* 免费额度提醒与 App 内评分 */
+/* 免费额度与评分请求记录 */
 "免费额度已用满" = "Free quota used up";
 "免费额度不够了" = "Not enough free quota";
 "稍后" = "Later";
@@ -829,7 +829,7 @@
 "重置评分状态（调试）" = "Reset Rating State (Debug)";
 "已重置" = "Reset";
 
-/* 奖励额度用尽：付费、部分删除与统一评分 */
+/* 免费额度不足时的升级与部分删除 */
 "可以继续整理，超出免费额度的项目暂时无法删除" = "You can keep organizing. Items beyond your free quota cannot be deleted yet.";
 "当前免费额度可删除 %lld 项，其余 %lld 项会保留在待删除。" = "Your free quota covers %lld items. The other %lld will stay in Pending.";
 "其余 %lld 项已保留在待删除，升级后可继续删除" = "The other %lld items are still in Pending. Upgrade to delete them.";
@@ -838,7 +838,7 @@
 "仅删除 %lld 项" = "Delete Only %lld Items";
 "暂不删除" = "Not Now";
 
-/* 奖励额度用满后的升级提示 */
+/* 免费额度用满后的整理选项 */
 "结束整理" = "Finish Organizing";
 
 /* 启动相册权限页 */
